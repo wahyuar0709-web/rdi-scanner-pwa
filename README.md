@@ -84,62 +84,109 @@ Browser (PWA)  <──HTTP GET/POST──>  Google Apps Script (Web App)  <─�
 
 ## Cara Kerja End-to-End
 
+Bagian ini menjelaskan aplikasi dari sudut pandang **orang gudang**: apa yang dilakukan saat barang datang, saat barang diminta, saat rak dirapikan, dan saat ada yang salah catat. Aturan teknis per fitur ada di [Logic Setiap Fitur](#logic-setiap-fitur).
+
 ### Intinya dalam satu paragraf
 
-Setiap barang punya **ID** dan **kode QR**. Operator gudang memindai QR itu dengan kamera HP, memilih **Masuk / Keluar / Pindah**, mengisi jumlah dan lokasi rak, lalu menekan **Simpan**. Transaksi itu **dicatat sebagai satu baris baru** di Google Sheets (tidak pernah ditimpa atau dihapus), lalu saldo total dan saldo per rak ikut diperbarui. Semua angka stok, riwayat, dashboard, dan alert bisa dihitung ulang dari catatan transaksi tersebut.
+Aplikasi ini adalah **buku mutasi gudang digital**. Setiap barang punya **ID** dan **kode QR** yang ditempel di barang atau raknya. Setiap kali ada barang masuk, keluar, atau pindah rak, operator memindai QR, mengisi jumlah dan rak, lalu menekan **Simpan**. Kejadian itu dicatat sebagai **satu baris baru** di Google Sheets (tidak pernah ditimpa atau dihapus), lalu saldo total dan saldo per rak ikut diperbarui. Semua angka stok, riwayat, dashboard, dan alert bisa dihitung ulang dari catatan tersebut.
 
-### Gambaran alur
+### Siapa berbuat apa
+
+| Peran | Siapa (contoh) | Yang bisa dilakukan |
+|---|---|---|
+| **Editor** | Operator gudang, admin gudang | Scan dan catat Masuk / Keluar / Pindah, tambah dan ubah item, koreksi transaksi, impor Excel, cetak label, tools admin database |
+| **Viewer** | Pemakai barang, purchasing, atasan | Hanya melihat dan mencari stok, riwayat, dan dashboard. Tombol tulis ditolak di aplikasi **dan** di server |
+
+Nama di kolom **admin** pada setiap transaksi diambil dari akun yang login, jadi **satu orang = satu akun**. Jangan berbagi akun editor.
+
+### Alur kerja gudang sehari-hari
 
 ```mermaid
+%%{init: {"flowchart": {"htmlLabels": false, "padding": 16, "nodeSpacing": 40, "rankSpacing": 50}, "themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "14px"}}}%%
 flowchart TD
-    A[Buka aplikasi di HP / laptop] --> B{Sudah login?}
-    B -- Belum --> C[Login username + password]
-    C --> D[Server beri token sesi, berlaku 6 jam]
-    B -- Sudah --> E[Muat data stok dari Google Sheets]
+    A["Barang datang<br/>dari vendor"] --> B{"Item sudah<br/>terdaftar?"}
+    B -->|Belum| C["Tambah item baru,<br/>lalu cetak label QR"]
+    B -->|Sudah| D["Scan QR barang<br/>atau Foto Surat Jalan"]
+    C --> D
+    D --> E["Catat MASUK:<br/>jumlah dan rak tujuan"]
+    E --> F["Taruh barang di rak<br/>sesuai yang dicatat"]
+    F --> G["Barang diminta<br/>oleh pemakai"]
+    G --> H["Scan QR barang,<br/>catat KELUAR dari rak"]
+    H --> I{"Saldo di bawah<br/>atau sama dengan<br/>stok minimum?"}
+    I -->|Ya| J["Muncul di Alert Stok,<br/>ajukan pembelian"]
+    I -->|Tidak| K["Stok aman"]
+    J --> A
+```
+
+### Situasi di gudang dan tombol yang dipakai
+
+| Situasi di lapangan | Yang dilakukan operator | Efek ke stok |
+|---|---|---|
+| **Barang datang** dari vendor | Scan QR barang, pilih **Masuk**, isi jumlah dan rak tujuan. Untuk banyak barang sekaligus, pakai **Foto Surat Jalan** lalu periksa hasil bacaan AI | Total + qty, rak tujuan + qty |
+| **Barang baru**, belum ada QR | **Tambah item** (ID dibuat otomatis, stok awal menjadi transaksi MASUK pertama), lalu **cetak label** | Stok awal tercatat sebagai MASUK |
+| **Barang diminta** pemakai | Scan QR barang, pilih **Keluar**, isi jumlah dan rak asal | Total − qty, rak asal − qty |
+| **Rak dirapikan**, barang dipindah | Buka **Pindah Rak**, pilih rak asal, scan atau ketik rak tujuan | Total tetap, rak asal − qty, rak tujuan + qty |
+| Hanya ingin **cek stok** | Mode **Cek Stok**: lihat saldo dan sebaran rak, tanpa mengubah apa pun | Tidak ada |
+| **Salah input** | Buka riwayat item, buat **Koreksi** (transaksi lawan, alasan wajib) | Dibalik oleh transaksi baru, catatan asli tetap ada |
+| **Alat diasah** (pisau, cutter) | Pakai modul **Aset**: pasang ke mesin, kembali tumpul, kirim ke vendor, selesai diasah | Tiap unit fisik dilacak sendiri |
+| **Saldo terlihat janggal** | Cek **Rekonsiliasi** di detail item. Bila ada selisih, minta editor menjalankan **Kalkulasi ulang saldo** | Saldo dibangun ulang dari log |
+
+### Dari sudut pandang HP: apa yang terjadi saat menekan Simpan
+
+```mermaid
+%%{init: {"flowchart": {"htmlLabels": false, "padding": 16, "nodeSpacing": 40, "rankSpacing": 50}, "themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "14px"}}}%%
+flowchart TD
+    A["Buka aplikasi<br/>di HP atau laptop"] --> B{"Sudah<br/>login?"}
+    B -->|Belum| C["Login dengan<br/>username dan password"]
+    C --> D["Server beri token sesi,<br/>berlaku 6 jam"]
+    B -->|Sudah| E["Muat data stok<br/>dari Google Sheets"]
     D --> E
-    E --> F[Scan QR barang dengan kamera]
-    F --> G[Pilih Masuk / Keluar / Pindah, isi qty dan rak]
-    G --> H{Cek di HP: stok cukup?}
-    H -- Tidak --> I[Tombol Simpan nonaktif + alasan jelas]
-    H -- Ya --> J[Kirim ke server dengan requestId unik]
-    J --> K{Server membalas?}
-    K -- Ya, berhasil --> L[Layar hasil: saldo sebelum dan sesudah]
-    K -- Ditolak --> M[Pesan alasan, misalnya stok rak kurang]
-    K -- Tidak pasti / offline --> N[Simpan di antrean Outbox di HP]
-    N --> O[Kirim ulang otomatis saat online]
+    E --> F["Scan QR barang<br/>dengan kamera"]
+    F --> G["Pilih Masuk, Keluar,<br/>atau Pindah, lalu<br/>isi jumlah dan rak"]
+    G --> H{"Cek di HP:<br/>stok cukup?"}
+    H -->|Tidak| I["Tombol Simpan nonaktif<br/>disertai alasan jelas"]
+    H -->|Ya| J["Kirim ke server<br/>dengan requestId unik"]
+    J --> K{"Server<br/>membalas?"}
+    K -->|Berhasil| L["Layar hasil:<br/>saldo sebelum dan sesudah"]
+    K -->|Ditolak| M["Pesan alasan, misalnya<br/>stok rak kurang"]
+    K -->|"Tidak pasti<br/>atau offline"| N["Simpan di antrean<br/>Outbox di HP"]
+    N --> O["Kirim ulang otomatis<br/>saat online"]
     O --> L
-    L --> P[Dashboard, Riwayat, Alert ikut diperbarui]
+    L --> P["Dashboard, Riwayat,<br/>dan Alert ikut diperbarui"]
 ```
 
 ### Contoh nyata: "Ambil 3 pcs mata bor dari rak A-02"
 
-1. **Scan.** Operator membuka tab **Transaksi** dan memindai QR di rak barang. Aplikasi membaca ID-nya lalu menampilkan nama barang, spesifikasi, saldo total, dan saldo di tiap rak.
-2. **Isi.** Operator memilih **Keluar**, mengisi jumlah `3`, dan memilih rak `A-02`.
-3. **Pemeriksaan awal di HP.** Aplikasi mengecek: apakah saldo di rak A-02 ≥ 3? Kalau tidak, tombol **Simpan Transaksi** dinonaktifkan dan alasannya ditampilkan. Aplikasi juga memperingatkan bila jumlahnya tidak wajar dibanding kebiasaan barang itu.
-4. **Kirim.** HP mengirim permintaan ke server (Google Apps Script) bersama **requestId** unik, nama operator dari akun yang login, dan token sesi.
-5. **Pemeriksaan akhir di server.** Server mengecek ulang semuanya (item ada, tidak diarsipkan, jumlah valid, stok rak cukup). **Server adalah penentu akhir**, jadi pemeriksaan di HP hanyalah bantuan agar cepat.
-6. **Catat.** Server menambahkan satu baris ke `Transaksi_Log` (waktu, ID, jenis, jumlah, rak, saldo sebelum, saldo sesudah, operator).
-7. **Perbarui saldo.** Server memperbarui `Stok_Saldo` (total) dan `Stok_Per_Rak` (per lokasi). Operasi ini dikunci supaya dua orang yang menyimpan bersamaan tidak saling menimpa.
-8. **Balasan.** HP menampilkan hasilnya (saldo sebelum → sesudah), mengosongkan form, dan siap untuk scan berikutnya.
+| # | Yang dilihat dan dilakukan operator | Yang terjadi di balik layar |
+|---|---|---|
+| 1 | Buka tab **Transaksi**, scan QR barang. Muncul nama, spesifikasi, saldo total, dan saldo di tiap rak | Aplikasi membaca ID dari QR (bila tidak persis sama, dipilih kandidat terdekat) |
+| 2 | Pilih **Keluar**, isi jumlah `3`, pilih rak `A-02` | Isian tersimpan sebagai draft di HP, tidak hilang bila aplikasi tertutup |
+| 3 | Bila saldo A-02 kurang dari 3, tombol **Simpan Transaksi** nonaktif dan alasannya tampil. Jumlah yang tidak wajar diberi peringatan | Pemeriksaan awal di HP hanya bantuan. **Server tetap penentu akhir** |
+| 4 | Tekan **Simpan Transaksi** | HP mengirim permintaan bersama `requestId` unik, nama operator dari akun, dan token sesi |
+| 5 | Menunggu balasan | Server memeriksa ulang: item ada, tidak diarsipkan, jumlah valid, stok rak cukup |
+| 6 | | Server menambah satu baris ke `Transaksi_Log` (waktu, ID, jenis, jumlah, rak, saldo sebelum dan sesudah, operator) |
+| 7 | | Server memperbarui `Stok_Saldo` dan `Stok_Per_Rak`, dikunci agar dua orang yang menyimpan bersamaan tidak saling menimpa |
+| 8 | Layar hasil: saldo sebelum → sesudah. Form kosong, siap scan berikutnya | Dashboard, riwayat, dan alert memakai data terbaru |
 
-### Kalau internet putus atau sinyal jelek
+### Kalau sinyal gudang jelek atau putus
 
-- Aplikasinya tetap terbuka karena tampilannya disimpan di HP (service worker).
-- Bila pengiriman gagal atau hasilnya **tidak bisa dipastikan**, transaksi masuk ke **Outbox** (antrean di HP, maksimal 100 entri; mulai diingatkan di 80).
-- Saat koneksi kembali (atau aplikasi dibuka lagi), Outbox dikirim ulang **berurutan**, dengan percobaan ulang tiap 30 detik.
-- Karena setiap transaksi membawa **requestId**, server mengenali kiriman yang sama dan **tidak mencatatnya dua kali**, sehingga aman dikirim ulang.
-- Ditolak server dengan alasan jelas (mis. stok kurang) → entri dibuang dari antrean dan operator diberi tahu. Hasil tidak pasti → entri **dipertahankan**, tidak dibuang diam-diam.
+- Aplikasi tetap terbuka karena tampilannya disimpan di HP (service worker).
+- Bila pengiriman gagal atau hasilnya **tidak bisa dipastikan**, transaksi masuk ke **Outbox** (antrean di HP, maksimal 100 entri, mulai diingatkan di 80).
+- Saat koneksi kembali atau aplikasi dibuka lagi, Outbox dikirim ulang **berurutan**, dengan percobaan ulang tiap 30 detik. Operator **tidak perlu menekan Simpan lagi**: tiap tekanan Simpan membuat `requestId` baru, jadi menekan ulang bisa mencatat dua kali.
+- Kiriman ulang dengan `requestId` yang sama dikenali server dan **tidak dicatat dua kali**.
+- Ditolak server dengan alasan jelas (misalnya stok kurang): entri dibuang dari antrean dan operator diberi tahu. Hasil tidak pasti: entri **dipertahankan**, tidak dibuang diam-diam.
 
 ### Perjalanan hidup satu barang
 
 ```mermaid
-flowchart LR
-    A[Tambah item baru: ID otomatis] --> B[Stok awal tercatat sebagai transaksi MASUK pertama]
-    B --> C[Cetak QR / kartu stok / label]
-    C --> D[Hari-hari: MASUK, KELUAR, PINDAH]
-    D --> E[Alert bila saldo di bawah stok minimum]
-    D --> F[Barang tidak dipakai lagi: Arsipkan]
-    F --> G[Tidak bisa ditransaksikan, bisa diaktifkan kembali]
+%%{init: {"flowchart": {"htmlLabels": false, "padding": 16, "nodeSpacing": 40, "rankSpacing": 50}, "themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "14px"}}}%%
+flowchart TD
+    A["Tambah item baru,<br/>ID dibuat otomatis"] --> B["Stok awal tercatat sebagai<br/>transaksi MASUK pertama"]
+    B --> C["Cetak QR, kartu stok,<br/>dan label"]
+    C --> D["Pemakaian harian:<br/>MASUK, KELUAR, PINDAH"]
+    D --> E["Alert bila saldo<br/>di bawah stok minimum"]
+    D --> F["Tidak dipakai lagi:<br/>Arsipkan"]
+    F --> G["Tidak bisa ditransaksikan,<br/>bisa diaktifkan kembali"]
 ```
 
 ---
