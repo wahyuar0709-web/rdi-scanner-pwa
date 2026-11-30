@@ -13,7 +13,12 @@ Aplikasi berjalan penuh di browser (bisa di-*install* ke HP/desktop seperti app 
 - Bekerja offline-first — draft transaksi tersimpan lokal, disinkron saat online kembali
 - Dashboard ringkas: total item, total masuk/keluar bulan berjalan, item paling sering ditransaksikan
 - Tools admin database: kalkulasi ulang saldo, isi ID kosong, deteksi item yatim/duplikat/ID collision
-- Export data ke Excel
+- Export data ke Excel, impor dari Excel (pratinjau dulu, aman diulang)
+- **Pindah Rak** antar lokasi tanpa mengubah saldo total, serta **koreksi** transaksi (ledger append-only)
+- **Foto Surat Jalan** dibaca AI (Gemini) lalu dicatat sebagai barang masuk setelah diperiksa operator
+- **Cetak** kartu stok, label item, dan label rak berisi QR
+- **Aset**: pelacakan tiap unit alat (gudang → mesin → tumpul → diasah vendor), lengkap dengan kontrol asah dan performa vendor
+- **Alert stok minimum** dan peringatan jumlah tidak wajar
 
 ## Struktur Proyek
 
@@ -43,7 +48,9 @@ Aplikasi berjalan penuh di browser (bisa di-*install* ke HP/desktop seperti app 
 
 Backend (`Code.gs`) ada di repo ini sebagai **sumber kode** — tetap harus di-*paste*/push ke project Apps Script dan di-*deploy* sebagai Web App terpisah (lihat Setup).
 
-## Cara Kerja
+## Cara Kerja (teknis)
+
+> Penjelasan alur dari sisi pengguna ada di [Cara Kerja End-to-End](#cara-kerja-end-to-end), dan aturan tiap fitur di [Logic Setiap Fitur](#logic-setiap-fitur).
 
 ```
 Browser (PWA)  <──HTTP GET/POST──>  Google Apps Script (Web App)  <──>  Google Sheets
@@ -71,6 +78,276 @@ Browser (PWA)  <──HTTP GET/POST──>  Google Apps Script (Web App)  <─�
 | `Editor_Accounts` *(legacy, tidak dipakai — kode dihapus 2026-09-28)* | Tab lama. Tidak lagi dibaca kode mana pun; akun editor kini ada di `RDI_Accounts`. Tabnya masih ada di spreadsheet sampai dihapus manual. |
 | `Viewer_Accounts` | Akun lihat-saja (username/password) |
 | `Sync_Errors` | Log kegagalan sinkronisasi saldo (jika ada) |
+| `RDI_Accounts` | Akun login editor & viewer (lihat [Panduan Akun](#panduan-akun)) |
+| `Aset_Item` / `Aset_Unit` / `Aset_Movement_Log` | Jenis alat, unit fisik tiap alat, dan catatan pergerakannya (append-only) |
+| `Audit_Log` | Catatan login/logout dan aksi tulis |
+
+## Cara Kerja End-to-End
+
+### Intinya dalam satu paragraf
+
+Setiap barang punya **ID** dan **kode QR**. Operator gudang memindai QR itu dengan kamera HP, memilih **Masuk / Keluar / Pindah**, mengisi jumlah dan lokasi rak, lalu menekan **Simpan**. Transaksi itu **dicatat sebagai satu baris baru** di Google Sheets (tidak pernah ditimpa atau dihapus), lalu saldo total dan saldo per rak ikut diperbarui. Semua angka stok, riwayat, dashboard, dan alert bisa dihitung ulang dari catatan transaksi tersebut.
+
+### Gambaran alur
+
+```mermaid
+flowchart TD
+    A[Buka aplikasi di HP / laptop] --> B{Sudah login?}
+    B -- Belum --> C[Login username + password]
+    C --> D[Server beri token sesi, berlaku 6 jam]
+    B -- Sudah --> E[Muat data stok dari Google Sheets]
+    D --> E
+    E --> F[Scan QR barang dengan kamera]
+    F --> G[Pilih Masuk / Keluar / Pindah, isi qty dan rak]
+    G --> H{Cek di HP: stok cukup?}
+    H -- Tidak --> I[Tombol Simpan nonaktif + alasan jelas]
+    H -- Ya --> J[Kirim ke server dengan requestId unik]
+    J --> K{Server membalas?}
+    K -- Ya, berhasil --> L[Layar hasil: saldo sebelum dan sesudah]
+    K -- Ditolak --> M[Pesan alasan, misalnya stok rak kurang]
+    K -- Tidak pasti / offline --> N[Simpan di antrean Outbox di HP]
+    N --> O[Kirim ulang otomatis saat online]
+    O --> L
+    L --> P[Dashboard, Riwayat, Alert ikut diperbarui]
+```
+
+### Contoh nyata: "Ambil 3 pcs mata bor dari rak A-02"
+
+1. **Scan.** Operator membuka tab **Transaksi** dan memindai QR di rak barang. Aplikasi membaca ID-nya lalu menampilkan nama barang, spesifikasi, saldo total, dan saldo di tiap rak.
+2. **Isi.** Operator memilih **Keluar**, mengisi jumlah `3`, dan memilih rak `A-02`.
+3. **Pemeriksaan awal di HP.** Aplikasi mengecek: apakah saldo di rak A-02 ≥ 3? Kalau tidak, tombol **Simpan Transaksi** dinonaktifkan dan alasannya ditampilkan. Aplikasi juga memperingatkan bila jumlahnya tidak wajar dibanding kebiasaan barang itu.
+4. **Kirim.** HP mengirim permintaan ke server (Google Apps Script) bersama **requestId** unik, nama operator dari akun yang login, dan token sesi.
+5. **Pemeriksaan akhir di server.** Server mengecek ulang semuanya (item ada, tidak diarsipkan, jumlah valid, stok rak cukup). **Server adalah penentu akhir**, jadi pemeriksaan di HP hanyalah bantuan agar cepat.
+6. **Catat.** Server menambahkan satu baris ke `Transaksi_Log` (waktu, ID, jenis, jumlah, rak, saldo sebelum, saldo sesudah, operator).
+7. **Perbarui saldo.** Server memperbarui `Stok_Saldo` (total) dan `Stok_Per_Rak` (per lokasi). Operasi ini dikunci supaya dua orang yang menyimpan bersamaan tidak saling menimpa.
+8. **Balasan.** HP menampilkan hasilnya (saldo sebelum → sesudah), mengosongkan form, dan siap untuk scan berikutnya.
+
+### Kalau internet putus atau sinyal jelek
+
+- Aplikasinya tetap terbuka karena tampilannya disimpan di HP (service worker).
+- Bila pengiriman gagal atau hasilnya **tidak bisa dipastikan**, transaksi masuk ke **Outbox** (antrean di HP, maksimal 100 entri; mulai diingatkan di 80).
+- Saat koneksi kembali (atau aplikasi dibuka lagi), Outbox dikirim ulang **berurutan**, dengan percobaan ulang tiap 30 detik.
+- Karena setiap transaksi membawa **requestId**, server mengenali kiriman yang sama dan **tidak mencatatnya dua kali**, sehingga aman dikirim ulang.
+- Ditolak server dengan alasan jelas (mis. stok kurang) → entri dibuang dari antrean dan operator diberi tahu. Hasil tidak pasti → entri **dipertahankan**, tidak dibuang diam-diam.
+
+### Perjalanan hidup satu barang
+
+```mermaid
+flowchart LR
+    A[Tambah item baru: ID otomatis] --> B[Stok awal tercatat sebagai transaksi MASUK pertama]
+    B --> C[Cetak QR / kartu stok / label]
+    C --> D[Hari-hari: MASUK, KELUAR, PINDAH]
+    D --> E[Alert bila saldo di bawah stok minimum]
+    D --> F[Barang tidak dipakai lagi: Arsipkan]
+    F --> G[Tidak bisa ditransaksikan, bisa diaktifkan kembali]
+```
+
+---
+
+## Logic Setiap Fitur
+
+### A. Prinsip dasar (berlaku di semua fitur)
+
+| Prinsip | Artinya |
+|---|---|
+| **Log adalah sumber kebenaran** | `Transaksi_Log` hanya ditambah, tidak diedit atau dihapus. Saldo di `Stok_Saldo` dan `Stok_Per_Rak` hanyalah *cache* yang bisa dibangun ulang dari log. |
+| **Kesalahan dikoreksi dengan transaksi lawan** | Salah input tidak diedit, melainkan dibalik dengan transaksi koreksi. Jejak audit utuh. |
+| **Server yang memutuskan** | Aturan di HP (mis. cek stok) hanya untuk kenyamanan. Server selalu memeriksa ulang. |
+| **Satu item, satu antrean** | Transaksi untuk item yang sama diproses bergantian (dikunci per item, tunggu maksimal 15 detik) supaya saldo tidak kacau. |
+| **Tidak pernah diam-diam** | Bila catatan log berhasil tetapi saldo gagal diperbarui, status menjadi `partial` dan kegagalan dicatat di `Sync_Errors`, bukan dianggap sukses. |
+
+**Rumus saldo**
+
+| Jenis | Efek ke saldo total | Efek ke saldo rak |
+|---|---|---|
+| **MASUK** | + qty | rak yang dipilih + qty |
+| **KELUAR** | − qty | rak yang dipilih − qty |
+| **PINDAH** | tidak berubah | rak asal − qty, rak tujuan + qty |
+
+Saldo total item = jumlah semua MASUK − jumlah semua KELUAR. PINDAH dihitung 0 karena barangnya hanya berpindah tempat.
+
+### B. Login dan hak akses
+
+- Login memakai **username + password** (akun disimpan di sheet `RDI_Accounts`).
+- Ada dua peran:
+  - **Editor**: boleh melihat dan menulis (transaksi, tambah/ubah item, impor, tools admin).
+  - **Viewer**: hanya melihat dan mencari. Tombol tulis ditolak di aplikasi **dan** di server.
+- Setelah login, server memberi **token sesi bertanda tangan** yang berlaku **6 jam**. Logout membuat token itu tidak berlaku lagi.
+- Ganti password otomatis mematikan semua sesi lama akun itu.
+- Percobaan login dibatasi (5 gagal per username dalam 15 menit) untuk mencegah tebak password.
+- Nama pada kolom **admin** di setiap transaksi diambil dari **akun yang login** (diverifikasi server), bukan dari ketikan di HP.
+- Detail membuat/mengganti akun ada di [Panduan Akun](#panduan-akun).
+
+### C. Stok Item (daftar barang)
+
+- Menampilkan semua item dengan saldo, satuan, kategori, stok minimum, dan rincian saldo per rak.
+- **Cari** memakai pencocokan yang toleran salah ketik (fuzzy), dengan saran otomatis saat mengetik.
+- **Urutkan** dan **Filter** (kategori, rak, rentang tanggal, tampilkan arsip). Tabel dibagi per halaman.
+- **Tambah item**: nama wajib. Kalau diisi stok awal (> 0), rak wajib diisi. ID dibuat otomatis berformat `RDI-<tahun>-<nomor urut>` (nomor tertinggi + 1), dan pembuatannya dikunci agar dua orang tidak mendapat ID kembar. **Stok awal otomatis menjadi transaksi MASUK pertama**, bukan angka tersembunyi.
+- **Ubah item**: nama, spesifikasi, user, BC/Non-BC, satuan, kategori, stok minimum.
+- **Arsipkan / Aktifkan kembali**: item arsip tidak bisa ditransaksikan dan tidak dihitung di total item dashboard; datanya tetap ada.
+- Isian baru untuk rak, vendor, satuan, dan kategori otomatis ikut masuk ke daftar master supaya muncul sebagai saran berikutnya.
+
+### D. Scan QR dan Cek Stok
+
+- Kamera membaca QR dengan **jsQR** (berjalan di HP, tanpa internet). Gambar diperkecil dan pembacaan dibatasi ±6 kali per detik agar HP tidak panas.
+- Scanner bisa dibuka **di dalam halaman** atau **layar penuh** (`scanner.html`, lengkap dengan senter). Hasilnya dikirim kembali ke aplikasi utama.
+- QR **barang** berisi ID item. QR **rak** berisi nama rak (dipakai untuk mengisi rak tujuan).
+- Bila ID yang dibaca/diketik tidak persis sama, aplikasi memilih **kandidat terdekat**.
+- Item arsip ditolak untuk transaksi, tetapi masih bisa dilihat lewat mode **Cek Stok**.
+- Mode yang tersedia: **Transaksi**, **Cek Stok** (hanya melihat saldo dan sebaran rak, lalu bisa langsung lanjut ke Transaksi atau Pindah Rak), dan **Foto Surat Jalan**.
+- Bunyi bip dan getar sebagai tanda berhasil/gagal bisa diatur.
+
+### E. Transaksi Masuk / Keluar
+
+Pemeriksaan di HP lalu di server:
+
+| Pemeriksaan | Aturan |
+|---|---|
+| Jumlah | Angka lebih dari 0 dan paling banyak 1.000.000.000. Desimal diterima (mis. 0,5 atau 2,5) |
+| Rak | Wajib diisi. Dirapikan (spasi dibuang, huruf besar). Tidak dibatasi daftar master rak |
+| Item | Harus ada dan **tidak boleh berstatus Arsip** |
+| **KELUAR**: stok | Jumlah tidak boleh melebihi saldo **di rak yang dipilih** |
+| Kolom opsional | Vendor, No. Referensi (mis. SJ/PO), Keterangan |
+
+**Keluwesan untuk data lama (fallback lokasi):** banyak barang lama tidak punya catatan rak yang lengkap. Bila rincian rak **tidak menutup saldo total** dan rak yang dipilih tidak punya saldo tercatat, KELUAR divalidasi terhadap **saldo total**. Dengan begitu stok yang lokasinya belum terekam tetap bisa diambil, sedangkan item dengan data rak lengkap tetap divalidasi ketat per rak.
+
+**Peringatan anomali:** setelah ada minimal **5 transaksi sejenis** (Masuk saja atau Keluar saja), jumlah yang lebih dari **3× rata-rata dan lebih besar dari semua riwayat** akan diberi peringatan agar operator memeriksa ulang. Ini hanya peringatan, tidak memblokir.
+
+**Draft:** isian yang belum disimpan tersimpan di HP sehingga tidak hilang bila aplikasi tertutup.
+
+**Anti dobel:** satu tekanan Simpan = satu `requestId`. Server menyimpan hasil sukses selama 6 jam, jadi kiriman ulang dengan `requestId` yang sama hanya mengembalikan hasil yang sama, bukan mencatat lagi.
+
+### F. Pindah Rak
+
+- Dipakai saat barang dipindah dari satu rak ke rak lain. **Saldo total tidak berubah.**
+- Syarat: rak asal wajib, rak tujuan wajib dan **berbeda** dari rak asal, jumlah tidak melebihi saldo rak asal.
+- Rak tujuan bisa diketik atau **dipindai dari QR rak**.
+- Dicatat sebagai satu transaksi `PINDAH`; rak asal tersimpan di keterangan (`PINDAH DARI: <rak>`) dan dipakai saat saldo per rak dihitung ulang.
+- Bisa dimulai dari Cek Stok atau dari halaman detail item.
+
+### G. Koreksi Transaksi
+
+- Dari detail riwayat, operator bisa membuat **koreksi**: transaksi lawan (Masuk ↔ Keluar) dengan jumlah dan rak yang sama.
+- **Alasan koreksi wajib** (minimal 3 huruf) dan tercatat di keterangan.
+- Transaksi asli tidak diubah, sehingga riwayat tetap lengkap.
+
+### H. Foto Surat Jalan (AI)
+
+Untuk mencatat banyak barang masuk sekaligus dari foto Surat Jalan.
+
+1. Operator memotret surat jalan. Foto diperkecil (maksimal 1600 px) di HP.
+2. Foto dikirim ke server, yang meneruskannya ke **Google Gemini 2.5 Flash**. Kunci API disimpan **di server (Script Properties)**, bukan di HP.
+3. AI mengembalikan **No. Surat Jalan, tanggal, dan daftar baris** (kode, nama, spesifikasi, jumlah, satuan).
+4. Tiap baris **dicocokkan dengan item di Stok Item** (kemiripan teks, skor 0–100). Operator bisa mengganti pilihan, atau menambahkannya sebagai item baru.
+5. Operator mengisi **rak tujuan** lalu menekan **Simpan Semua ke Masuk**.
+6. Aplikasi menyimpan tiap baris yang dipilih sebagai transaksi **MASUK** satu per satu. No. SJ menjadi referensi dan keterangan berisi "SJ via AI". Baris yang gagal dilaporkan, yang berhasil tetap tersimpan.
+
+> Hasil AI hanyalah usulan. Operator selalu memeriksa dan memilih sendiri sebelum menyimpan.
+
+### I. Riwayat dan Kartu Stok
+
+- **Riwayat per item**: semua transaksi item itu, bisa dilihat berurutan atau dikelompokkan per hari (dengan total masuk/keluar dan selisih tiap hari). Bisa difilter Masuk / Keluar.
+- **Riwayat semua item** (feed): bisa dicari, difilter, dan diekspor ke CSV.
+- **Rekonsiliasi otomatis** di detail item: aplikasi menghitung ulang saldo dari seluruh log (Masuk +, Keluar −, Pindah 0) lalu membandingkannya dengan saldo tersimpan. Hasilnya **"Saldo konsisten"** atau muncul selisih sebagai tanda ada yang perlu diperiksa.
+- Vendor dan referensi terakhir tiap item ditampilkan di kartu dan ekspor.
+
+### J. Rak
+
+- Daftar rak dibangun dari saldo per rak (rak dengan saldo 0 tidak ditampilkan).
+- Kartu rak menunjukkan jumlah item dan berapa yang stoknya rendah. Mengetuk rak membuka isi rak.
+- Dari sini bisa **mencetak label rak** (QR rak) untuk ditempel.
+
+### K. Dashboard dan Alert Stok
+
+- **Dashboard**: total item aktif, total masuk dan keluar **bulan berjalan**, item yang paling sering ditransaksikan, aktivitas terbaru, ringkasan per kategori, stok terendah, ikhtisar rak, dan produktivitas operator. Data dashboard disimpan sementara (cache) agar cepat; tombol **Muat Ulang** memaksa data terbaru.
+- **Alert Stok**: item **berstok minimum > 0** dan **saldo ≤ stok minimum** masuk daftar alert, dengan tombol cepat **+ Masuk**. Jumlah alert tampil sebagai badge di menu.
+- **Stok Minimum** diatur per item (di tabel atau halaman Alert) dan langsung disimpan ke server.
+
+### L. Cetak QR, Kartu Stok, dan Label
+
+- **Kartu Stok**: kartu per item (ukuran A4 atau A5) berisi data barang, QR, dan vendor/referensi terakhir. Bisa dicetak atau diunduh sebagai PDF.
+- **Label item**: beberapa ukuran templat; tiap label memuat QR yang berisi ID item.
+- **Label rak**: QR berisi nama rak.
+- **Ekspor QR massal** untuk banyak item sekaligus.
+- Daftar item untuk dicetak bisa dipilih satu per satu atau semua, dengan penghitung jumlah yang terpilih.
+
+### M. Impor dan Ekspor Excel
+
+**Ekspor:** ke Excel **lengkap** (dengan rentang tanggal) atau **semua data**, dan riwayat ke CSV.
+
+**Impor** dari file *"Tools & Spare Part Inventory"* (satu baris = satu batch kedatangan, kolom tanggal = qty keluar):
+
+1. File dibaca di HP, lalu dirapikan otomatis. Semua perbaikan **selalu dilaporkan di pratinjau**, tidak ada yang diam-diam: kode material dirapikan, angka format Indonesia (`1.000,5`) dipahami, tanggal header salah ketik disambung dari kolom tetangga bila tidak ambigu.
+2. Baris tanpa kode tapi bernama diberi **kode sementara `AUTO-…`** yang konsisten, sehingga impor ulang file yang sama menghasilkan kode yang sama.
+3. **Pratinjau dulu** (mode kering), baru **Commit** setelah operator mengonfirmasi.
+4. Impor bersifat **merge idempotent**: bisa diulang tanpa menggandakan data. Item yang sudah ada tidak ditimpa, dan transaksi yang sudah pernah masuk dikenali lalu dilewati.
+5. Bila item berkode sementara ternyata cocok (nama + spesifikasi) dengan item berkode asli, aplikasi mengusulkan **promote** (kode sementara diganti kode asli) atau **alias** (dialihkan ke item yang ada), dan perlu konfirmasi.
+6. ID yang lebih dari 40 karakter **ditolak**, tidak dipotong diam-diam.
+
+### N. Aset (alat yang bersirkulasi dan diasah)
+
+Dipakai untuk alat seperti pisau/cutter yang dipasang di mesin, tumpul, diasah vendor, lalu kembali. Berbeda dengan stok biasa, **tiap unit fisik dilacak sendiri**.
+
+- **Aset_Item**: jenis alat (kode alat, safety stock).
+- **Aset_Unit**: satu baris = satu unit fisik (status, lokasi, kode mesin, jumlah asah, siklus terakhir).
+- **Aset_Movement_Log**: catatan setiap pergerakan unit (hanya ditambah).
+
+**Status unit dan aturan perpindahan (state machine):**
+
+| Aksi | Boleh dari status | Menjadi | Lokasi |
+|---|---|---|---|
+| Dipasang ke mesin | GUDANG | DIPAKAI | MESIN (kode mesin dicatat) |
+| Kembali ke gudang, masih tajam | DIPAKAI | GUDANG | GUDANG |
+| Kembali ke gudang, tumpul | DIPAKAI | TUMPUL | GUDANG |
+| Kirim ke vendor asah | TUMPUL | DIASAH | VENDOR |
+| Selesai diasah | DIASAH | GUDANG | GUDANG |
+| Scrap / rusak | status apa pun selain SCRAP | SCRAP | lokasi terakhir |
+| Karat | selalu boleh | tidak berubah | hanya penanda di log |
+
+Aturan tambahan:
+- Aksi yang tidak sah ditolak dengan pesan jelas (mis. unit berstatus GUDANG tidak bisa "kembali ke gudang").
+- Tiap kali unit kembali **tumpul**, dimulai **siklus asah baru** (ID siklus `UNIT-01`, `UNIT-02`, ...).
+- Tiap kali **selesai diasah**, hitungan asah (*regrind count*) unit bertambah 1.
+- Layar aksi hanya menampilkan **unit yang memenuhi syarat** untuk aksi yang dipilih.
+
+**Status kondisi per jenis alat:** dihitung dari jumlah unit **siap pakai (di gudang)**.
+
+| Kondisi | Aturan |
+|---|---|
+| HABIS | siap pakai ≤ 0 |
+| KRITIS | siap pakai < safety stock |
+| AMAN | selain itu |
+
+**Kontrol Asah:** untuk tiap siklus, aplikasi menghitung **lead time tunggu** (tumpul → dikirim vendor) dan **lead time asah** (dikirim → diterima), dengan status `MENUNGGU_KIRIM`, `PROSES_ASAH`, atau `SELESAI`.
+
+**Performa Vendor:** dari siklus yang sudah selesai, dihitung rata-rata dan maksimum lead time per vendor serta selisih telatnya, diurutkan dari yang paling lama.
+
+### O. Tools Admin Database (khusus Editor)
+
+Dipakai bila data terlihat janggal.
+
+| Tool | Fungsi |
+|---|---|
+| Kalkulasi ulang saldo | Membangun ulang `Stok_Saldo` dan `Stok_Per_Rak` dari seluruh `Transaksi_Log` (dikunci selama berjalan) |
+| Isi ID kosong | Memberi ID pada item yang belum punya |
+| Cari item yatim | Item di log yang tidak ada di master |
+| Cari item duplikat | Item dengan nama + spesifikasi sama |
+| Cari tabrakan ID | ID yang dipakai lebih dari satu barang berbeda, plus cara **menyelesaikannya** |
+| Sinkron master list | Menyegarkan daftar kategori/satuan/vendor/rak dari data |
+
+### P. Master List
+
+`Master_Kategori`, `Master_UOM`, `Master_Vendor`, dan `Master_Rak` menjadi sumber saran isian. Nilai baru yang diketik otomatis ditambahkan. Daftar rak **tidak** dipakai untuk membatasi input (demi kompatibilitas dengan data lama).
+
+### Q. Audit dan Keamanan Singkat
+
+- Login, logout, dan aksi tulis dicatat di sheet **`Audit_Log`**.
+- Teks yang diawali karakter rumus (`=`, `+`, `-`, `@`) dinetralkan sebelum masuk Sheets agar tidak dieksekusi sebagai formula.
+- Pesan kesalahan ke pengguna dibuat umum; rincian teknis hanya masuk log server.
+- Detail lengkap ada di bagian [Keamanan](#keamanan).
+
+---
 
 ## Setup
 
