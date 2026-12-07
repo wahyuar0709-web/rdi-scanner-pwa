@@ -748,7 +748,7 @@ function auditSummary_(action, body) {
   }
   if (action === 'postTransaksi') { add('itemId', body.itemId || body.id); add('jenis', body.jenis); add('qty', body.qty); add('rak', body.rak); add('rakAsal', body.rakAsal); add('vendor', body.vendor); add('requestId', body.requestId); }
   else if (action === 'addItem' || action === 'updateItem' || action === 'archiveItem') { add('id', body.id); add('nama', body.nama); }
-  else if (action === 'addMasterValue') { add('field', body.field); add('value', body.value); }
+  else if (action === 'addMasterValue') { add('field', body.type || body.field); add('value', body.value); }
   else if (action === 'importExcel') { add('mode', body.mode); add('items', Array.isArray(body.items) ? body.items.length : 0); add('entries', Array.isArray(body.entries) ? body.entries.length : 0); }
   else if (String(action).indexOf('addAset') === 0) { add('kode', body.kodeAlat || body.kode); add('nama', body.namaAlat || body.nama); }
   else { add('id', body.id); }
@@ -1354,7 +1354,7 @@ function doGet(e) {
     var auth = checkAnyAccess(params);
     if (!auth.ok) return corsOutput({ status:'error', message: auth.message, needLogin:true });
 
-    if (action === 'getData')     return corsOutput(getSheetData());
+    if (action === 'getData')     return corsOutput(getSheetData({ sinceRev: params.sinceRev || params.rev || '', force: params.force === '1' || params.force === 'true' }));
     if (action === 'getItem')     return corsOutput(getItemById(id));
     if (action === 'getHistory')  return corsOutput(getHistory(id));
     if (action === 'getAllHistory') return corsOutput(getAllHistory(params.limit));
@@ -1427,7 +1427,7 @@ function doPost(e) {
       if (!readAuth.ok) return corsOutput({ status:'error', message: readAuth.message, needLogin:true });
       if (readAuth.nama) body.verifiedAdmin = readAuth.nama;
 
-      if (action === 'getData')     return corsOutput(getSheetData());
+      if (action === 'getData')     return corsOutput(getSheetData({ sinceRev: body.sinceRev || body.rev || '', force: !!body.force }));
       if (action === 'getItem')     return corsOutput(getItemById(body.id));
       if (action === 'getHistory')  return corsOutput(getHistory(body.id));
       if (action === 'getAllHistory') return corsOutput(getAllHistory(body.limit));
@@ -1560,6 +1560,7 @@ function apiMigrateAddID() {
     var r = migrateAddIDCore();
     if (!r.ok) return { status:'error', message: r.message };
     if (r.assigned === 0) return { status:'ok', message:'Semua item sudah punya ID_Item. Tidak ada yang diubah.' };
+    bumpDataRevision_();
     return { status:'ok', message: r.assigned+' item diberi ID baru ('+r.prefix+'XXX). Kalau item itu sudah punya transaksi lama, jalankan juga Kalkulasi Ulang Stok.' };
   } catch(err) {
     console.error('apiMigrateAddID error: ' + (err && err.stack ? err.stack : err));
@@ -1618,11 +1619,135 @@ function generateID() {
 // performa untuk dataset yang sangat besar.
 // ============================================================
 var TRXLOG_CACHE_KEY = 'trxlog_raw_v1';
+var TRXLOG_CACHE_PREFIX = 'trxlog_raw_v2';
 var TRXLOG_CACHE_TTL_SEC = 45;
+
+// Chunked CacheService (>100KB/key GAS limit) + Delta Sync dataRevision (Item #5)
+var DATA_CACHE_CHUNK_CHARS = 80000;
+var DATA_CACHE_MAX_CHUNK_BYTES = 92000;
+var DATA_CACHE_MAX_CHUNKS = 40;
+var DATA_CACHE_PREFIX = 'sheet_data_v1';
+var DATA_CACHE_TTL_SEC = 120;
+var DATA_REV_CACHE_KEY = 'data_rev_v1';
+var DATA_REV_PROP = 'DATA_REVISION';
+
+function utf8ByteLen_(s) {
+  try { return unescape(encodeURIComponent(String(s || ''))).length; }
+  catch (e) { return String(s || '').length * 2; }
+}
+
+function putChunkedCache_(baseKey, jsonStr, ttlSec, maxCharsOverride) {
+  try {
+    var s = String(jsonStr || '');
+    if (!s) return false;
+    var maxChars = maxCharsOverride || DATA_CACHE_CHUNK_CHARS;
+    var cache = CacheService.getScriptCache();
+    var chunks = [];
+    var pos = 0;
+    while (pos < s.length) {
+      var take = Math.min(maxChars, s.length - pos);
+      var part = s.slice(pos, pos + take);
+      while (take > 100 && utf8ByteLen_(part) > DATA_CACHE_MAX_CHUNK_BYTES) {
+        take = Math.floor(take * 0.75);
+        part = s.slice(pos, pos + take);
+      }
+      chunks.push(part);
+      pos += take;
+      if (chunks.length > DATA_CACHE_MAX_CHUNKS) return false;
+    }
+    var ttl = Math.max(1, Math.min(21600, parseInt(ttlSec, 10) || DATA_CACHE_TTL_SEC));
+    var bag = {};
+    bag[baseKey + '_m'] = JSON.stringify({ n: chunks.length, len: s.length });
+    for (var i = 0; i < chunks.length; i++) bag[baseKey + '_c_' + i] = chunks[i];
+    if (typeof cache.putAll === 'function') {
+      cache.putAll(bag, ttl);
+    } else {
+      Object.keys(bag).forEach(function (k) { cache.put(k, bag[k], ttl); });
+    }
+    return chunks.length;
+  } catch (e) {
+    return false;
+  }
+}
+
+function getChunkedCache_(baseKey) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var rawMeta = cache.get(baseKey + '_m');
+    if (!rawMeta) return null;
+    var meta = JSON.parse(rawMeta);
+    if (!meta || !(meta.n > 0) || meta.n > DATA_CACHE_MAX_CHUNKS) return null;
+    var keys = [];
+    for (var i = 0; i < meta.n; i++) keys.push(baseKey + '_c_' + i);
+    var map = (typeof cache.getAll === 'function') ? (cache.getAll(keys) || {}) : null;
+    var parts = [];
+    for (var j = 0; j < keys.length; j++) {
+      var val = map ? map[keys[j]] : cache.get(keys[j]);
+      if (typeof val !== 'string') return null;
+      parts.push(val);
+    }
+    var joined = parts.join('');
+    if (meta.len != null && joined.length !== meta.len) return null;
+    return joined;
+  } catch (e) {
+    return null;
+  }
+}
+
+function removeChunkedCache_(baseKey) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var rawMeta = cache.get(baseKey + '_m');
+    var keys = [baseKey + '_m'];
+    if (rawMeta) {
+      try {
+        var meta = JSON.parse(rawMeta);
+        var n = (meta && meta.n > 0 && meta.n <= DATA_CACHE_MAX_CHUNKS) ? meta.n : 0;
+        for (var i = 0; i < n; i++) keys.push(baseKey + '_c_' + i);
+      } catch (e2) {}
+    }
+    if (typeof cache.removeAll === 'function') cache.removeAll(keys);
+    else keys.forEach(function (k) { cache.remove(k); });
+  } catch (e) {}
+}
+
+function getDataRevision_() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var c = cache.get(DATA_REV_CACHE_KEY);
+    if (c && /^\d+$/.test(String(c))) return parseInt(c, 10) || 1;
+    var p = PropertiesService.getScriptProperties().getProperty(DATA_REV_PROP);
+    var rev = (p && /^\d+$/.test(String(p))) ? (parseInt(p, 10) || 1) : 1;
+    try { cache.put(DATA_REV_CACHE_KEY, String(rev), 21600); } catch (e2) {}
+    return rev;
+  } catch (e) {
+    return 1;
+  }
+}
+
+function invalidateSheetDataCache_(revOpt) {
+  try {
+    var r = revOpt || getDataRevision_();
+    removeChunkedCache_(DATA_CACHE_PREFIX + '_r' + String(r));
+  } catch (e) {}
+}
+
+function bumpDataRevision_() {
+  var cur = 1;
+  try { cur = getDataRevision_(); } catch (e) {}
+  var next = cur + 1;
+  try { PropertiesService.getScriptProperties().setProperty(DATA_REV_PROP, String(next)); } catch (e2) {}
+  try { CacheService.getScriptCache().put(DATA_REV_CACHE_KEY, String(next), 21600); } catch (e3) {}
+  invalidateSheetDataCache_(cur);
+  invalidateTrxLogCache_();
+  return next;
+}
 
 function getCachedTrxLogRawRows_() {
   var cache = CacheService.getScriptCache();
   try {
+    var chunked = getChunkedCache_(TRXLOG_CACHE_PREFIX);
+    if (chunked) return JSON.parse(chunked);
     var cached = cache.get(TRXLOG_CACHE_KEY);
     if (cached) return JSON.parse(cached);
   } catch(e) {}
@@ -1643,7 +1768,7 @@ function getCachedTrxLogRawRows_() {
       ];
     });
   }
-  try { cache.put(TRXLOG_CACHE_KEY, JSON.stringify(rows), TRXLOG_CACHE_TTL_SEC); } catch(e) { /* dataset kemungkinan >100KB, fallback tanpa cache */ }
+  putChunkedCache_(TRXLOG_CACHE_PREFIX, JSON.stringify(rows), TRXLOG_CACHE_TTL_SEC);
   return rows;
 }
 
@@ -1652,6 +1777,7 @@ var TRXLOG_CACHE_COL = { TS:0, ID:1, NAMA:2, SPEC:3, JENIS:4, QTY:5, RAK:6, VEND
 
 function invalidateTrxLogCache_() {
   try { CacheService.getScriptCache().remove(TRXLOG_CACHE_KEY); } catch(e) {}
+  removeChunkedCache_(TRXLOG_CACHE_PREFIX);
 }
 
 function getLastVendorRefMap() {
@@ -1679,13 +1805,33 @@ function getLastVendorRefMap() {
 // yang dipanggil sekali dan dipakai bareng oleh getSheetData()/getItemById(), lihat di bawah.)
 
 
-function getSheetData() {
+function getSheetData(opts) {
   try {
+    var o = (opts && typeof opts === 'object') ? opts : {};
+    var sinceRev = o.sinceRev ? String(o.sinceRev).trim() : '';
+    var force = !!o.force;
+    var curRev = String(getDataRevision_());
+    if (sinceRev && !force && sinceRev === curRev) {
+      return { status:'ok', unchanged:true, rev:curRev };
+    }
+    var dataCacheKey = DATA_CACHE_PREFIX + '_r' + curRev;
+    if (!force) {
+      var cachedRaw = getChunkedCache_(dataCacheKey);
+      if (cachedRaw) {
+        try {
+          var parsedCache = JSON.parse(cachedRaw);
+          if (parsedCache && Array.isArray(parsedCache.rows)) {
+            return { status:'ok', rows:parsedCache.rows, total:parsedCache.total, hasIDCol:parsedCache.hasIDCol, rev:curRev, cached:true };
+          }
+        } catch(eC) {}
+      }
+    }
+
     var ss    = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(SHEET_MASTER) || ss.getSheets()[0];
     var lastRow = sheet.getLastRow();
 
-    if (lastRow < 2) return { status:'ok', rows:[], total:0 };
+    if (lastRow < 2) return { status:'ok', rows:[], total:0, rev:curRev };
 
     var numCols = Math.max(sheet.getLastColumn(), 10);
     var data = sheet.getRange(1, 1, lastRow, numCols).getValues();
@@ -1723,7 +1869,8 @@ function getSheetData() {
         totalKeluar: sf.keluar
       });
     }
-    return { status:'ok', rows:rows, total:rows.length, hasIDCol:hasIDCol };
+    putChunkedCache_(dataCacheKey, JSON.stringify({ rows:rows, total:rows.length, hasIDCol:hasIDCol }), DATA_CACHE_TTL_SEC);
+    return { status:'ok', rows:rows, total:rows.length, hasIDCol:hasIDCol, rev:curRev, cached:false };
   } catch(err) {
     console.error('getSheetData error: ' + (err && err.stack ? err.stack : err));
     return genericError_('getSheetData');
@@ -1832,7 +1979,8 @@ function updateItem(body) {
     if (body.minStock !== undefined) sheet.getRange(rowIndex, COL_MASTER.MIN_STOCK+1).setValue(parseInt(body.minStock,10)||0);
 
     SpreadsheetApp.flush();
-    return { status:'ok', message:'Item '+id+' berhasil diupdate' };
+    var newRev = bumpDataRevision_();
+    return { status:'ok', message:'Item '+id+' berhasil diupdate', dataRevision:String(newRev) };
   } catch(err) {
     console.error('updateItem error: ' + (err && err.stack ? err.stack : err));
     return genericError_('updateItem');
@@ -1889,10 +2037,12 @@ function archiveItem(body) {
     var restore = !!body.restore;
     sheet.getRange(rowIndex, COL_MASTER.STATUS+1).setValue(restore ? 'Aktif' : 'Arsip');
     SpreadsheetApp.flush();
+    var newRev = bumpDataRevision_();
 
     return { status:'ok', message: restore
       ? ('Item '+id+' diaktifkan kembali.')
-      : ('Item '+id+' diarsipkan. Item tidak akan muncul di Master List/pencarian transaksi, tapi riwayat transaksinya tetap tersimpan.') };
+      : ('Item '+id+' diarsipkan. Item tidak akan muncul di Master List/pencarian transaksi, tapi riwayat transaksinya tetap tersimpan.'),
+      dataRevision:String(newRev) };
   } catch(err) {
     console.error('archiveItem error: ' + (err && err.stack ? err.stack : err));
     return genericError_('archiveItem');
@@ -2295,6 +2445,7 @@ function postTransaksi(params) {
       saldoSyncOk: saldoSyncOk
     };
     if (!saldoSyncOk) result.saldoSyncWarning = saldoSyncError;
+    result.dataRevision = String(bumpDataRevision_());
 
     // Simpan hasil SUKSES ke cache 6 jam (21600dtk = batas maksimum CacheService) supaya
     // retry berikutnya dgn requestId yg sama (mis. response putus di jalan) dapat hasil
@@ -2591,6 +2742,37 @@ function getHistory(itemId) {
 // ============================================================
 function addItem(body) {
   try {
+    var requestId = String(body.requestId||'').trim();
+    var cache     = requestId ? CacheService.getScriptCache() : null;
+    var bodySig   = '';
+    if (requestId) {
+      try {
+        var sigInput = JSON.stringify([
+          String(body.nama||'').trim(),
+          String(body.spec||'').trim(),
+          String(body.user||'').trim(),
+          String(body.bc||'').trim(),
+          String(body.unit||'').trim(),
+          String(body.kategori||'').trim(),
+          parseInt(body.minStock,10)||0,
+          String(body.qty||''),
+          String(body.rak||'').trim().toUpperCase(),
+          String(body.vendor||'').trim(),
+          String(body.po||'').trim()
+        ]);
+        bodySig = Utilities.base64EncodeWebSafe(
+          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, sigInput)
+        ).substring(0, 16);
+      } catch(e) { bodySig = 'nosig'; }
+    }
+    var cacheKey = requestId ? ('add_req_' + requestId + '_' + bodySig) : null;
+    if (cache) {
+      var cachedFast = cache.get(cacheKey);
+      if (cachedFast) {
+        try { return JSON.parse(cachedFast); } catch(e) {}
+      }
+    }
+
     var ss    = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(SHEET_MASTER);
     if (!sheet) return { status:'error', message:'Sheet Master_Item tidak ditemukan' };
@@ -2598,17 +2780,8 @@ function addItem(body) {
     // FIX SEDANG: nama wajib diisi (backend, jangan hanya rely frontend)
     if (!String(body.nama||'').trim()) return { status:'error', message:'Nama item wajib diisi' };
 
-    // FIX v5.18 (Audit #2): dulu generateID() (baca nomor tertinggi di Master_Item) lalu
-    // appendRow() berjalan TANPA lock -- kalau 2 orang tambah item nyaris bersamaan,
-    // keduanya bisa baca nomor tertinggi yang SAMA sebelum salah satu sempat appendRow,
-    // sehingga dapat ID_Item KEMBAR. Ini sudah kejadian nyata di data produksi (mis.
-    // MRO-05-06-007 kepakai untuk 2 barang yang sama sekali berbeda). Sekarang blok
-    // generateID()+appendRow dikunci pakai LockService.getScriptLock() -- request addItem
-    // lain yang datang bersamaan menunggu giliran, jadi tidak mungkin lagi baca nomor
-    // tertinggi yang sama. Lock dilepas SEBELUM postTransaksi (stok awal) di bawah supaya
-    // tidak menahan lock global lebih lama dari perlu (postTransaksi punya lock sendiri
-    // per-item).
-    var newId, newNo;
+    // FIX v5.18 (Audit #2): lock generateID() + appendRow()
+    var newId, newNo, cachedResult = null;
     var idLock = LockService.getScriptLock();
     try {
       idLock.waitLock(15000);
@@ -2616,31 +2789,33 @@ function addItem(body) {
       return { status:'error', message:'Server sibuk memproses penambahan item lain. Coba lagi sebentar.' };
     }
     try {
-      newId = generateID();
-      var lastRow = sheet.getLastRow();
-      newNo = lastRow < 2 ? 1 : lastRow;
+      if (cache) {
+        var cachedLocked = cache.get(cacheKey);
+        if (cachedLocked) {
+          try { cachedResult = JSON.parse(cachedLocked); } catch(e) {}
+        }
+      }
+      if (!cachedResult) {
+        newId = generateID();
+        var lastRow = sheet.getLastRow();
+        newNo = lastRow < 2 ? 1 : lastRow;
 
-      var rowData = [
-        newNo, newId,
-        safeCell_(String(body.nama||'')), safeCell_(String(body.spec||'')),
-        safeCell_(String(body.user||'')), safeCell_(String(body.bc||'')),
-        safeCell_(String(body.unit||'')), safeCell_(String(body.kategori||'')),
-        parseInt(body.minStock,10)||0
-      ];
-      sheet.appendRow(rowData);
-      SpreadsheetApp.flush();
+        var rowData = [
+          newNo, newId,
+          safeCell_(String(body.nama||'')), safeCell_(String(body.spec||'')),
+          safeCell_(String(body.user||'')), safeCell_(String(body.bc||'')),
+          safeCell_(String(body.unit||'')), safeCell_(String(body.kategori||'')),
+          parseInt(body.minStock,10)||0
+        ];
+        sheet.appendRow(rowData);
+        SpreadsheetApp.flush();
+      }
     } finally {
       try { idLock.releaseLock(); } catch(e) {}
     }
+    if (cachedResult) return cachedResult;
 
     // Stok awal (kalau diisi) -> jadi transaksi MASUK pertama, bukan kolom statis
-    // AUDIT FIX T-18 (v5.19): dulu hasil postTransaksi() di sini TIDAK ditangkap sama
-    // sekali -- kalau gagal (mis. lock timeout saat traffic tinggi), addItem tetap
-    // balikin status:'ok' padahal stok awal senyap tidak tersimpan, tanpa user tahu.
-    // Sekarang hasilnya diperiksa dan dilaporkan lewat field stokAwalWarning kalau
-    // gagal -- item TETAP dibuat (tidak di-rollback, konsisten dgn pola saldoSyncOk
-    // yang sudah ada di postTransaksi: appendRow item baru sudah terjadi & valid,
-    // rollback manual lebih berisiko daripada membiarkan + melaporkan).
     var qtyAwal = parseFloat(body.qty)||0;
     var stokAwalWarning = '';
     if (qtyAwal > 0) {
@@ -2649,9 +2824,10 @@ function addItem(body) {
         rak: body.rak||'BELUM DITENTUKAN',
         vendor: body.vendor||'', noReferensi: body.po||'',
         keterangan: 'Stok awal saat item dibuat',
-        verifiedAdmin: body.verifiedAdmin, admin: body.admin || 'Admin'
+        verifiedAdmin: body.verifiedAdmin, admin: body.admin || 'Admin',
+        requestId: requestId ? (requestId + '_init') : ''
       });
-      if (!trxResult || trxResult.status !== 'ok') {
+      if (!trxResult || (trxResult.status !== 'ok' && trxResult.status !== 'partial')) {
         stokAwalWarning = 'Item berhasil dibuat, TAPI stok awal (' + qtyAwal + ') GAGAL tersimpan sebagai transaksi: ' +
           (trxResult && trxResult.message ? trxResult.message : 'error tidak diketahui') +
           '. Silakan input transaksi MASUK manual utk stok awal item ini.';
@@ -2660,10 +2836,14 @@ function addItem(body) {
 
     var res = { status:'ok', message:'Item berhasil ditambahkan', id:newId, no:newNo };
     if (stokAwalWarning) { res.status = 'partial'; res.message = stokAwalWarning; }
+    res.dataRevision = String(bumpDataRevision_());
+    if (cache) {
+      try { cache.put(cacheKey, JSON.stringify(res), 21600); } catch(e) {}
+    }
     return res;
   } catch(err) {
     console.error('addItem error: ' + (err && err.stack ? err.stack : err));
-    return genericError_('addItem');
+    return genericError_('addItem', true);
   }
 }
 
@@ -2712,10 +2892,11 @@ function getExportData(dateFrom, dateTo) {
     var master = ss.getSheetByName(SHEET_MASTER);
     var trx    = ss.getSheetByName(SHEET_TRANSAKSI);
 
-    // --- 1) Info identitas item (nama, spec, user, bc, unit, kategori) ---
-    var itemInfo = {}; // id -> {nama, spec, user, bc, unit, kategori}
+    // --- 1) Info identitas item (nama, spec, user, bc, unit, kategori, status) ---
+    var itemInfo = {}; // id -> {nama, spec, user, bc, unit, kategori, status}
     if (master && master.getLastRow() >= 2) {
-      var mData = master.getRange(2,1,master.getLastRow()-1,9).getValues();
+      var mCols = Math.max(9, Math.min(10, master.getLastColumn()));
+      var mData = master.getRange(2,1,master.getLastRow()-1,mCols).getValues();
       mData.forEach(function(r){
         var id = String(r[COL_MASTER.ID]||'').trim().toUpperCase();
         if (!id) return;
@@ -2725,13 +2906,14 @@ function getExportData(dateFrom, dateTo) {
           user: String(r[COL_MASTER.USER]||''),
           bc: String(r[COL_MASTER.BC]||''),
           unit: String(r[COL_MASTER.UNIT]||''),
-          kategori: String(r[COL_MASTER.KATEGORI]||'').trim() || 'Lainnya'
+          kategori: String(r[COL_MASTER.KATEGORI]||'').trim() || 'Lainnya',
+          status: mCols >= 10 ? (String(r[COL_MASTER.STATUS]||'').trim() || 'Aktif') : 'Aktif'
         };
       });
     }
 
     // --- 2) Kumpulkan SELURUH transaksi per item, kronologis (untuk simulasi FIFO) ---
-    var txByItem = {}; // id -> [{ts, jenis, qty, rak, vendor, noRef}]
+    var txByItem = {}; // id -> [{ts, jenis, qty, rak, rakAsal, vendor, noRef}]
     if (trx && trx.getLastRow() >= 2) {
       var tData = trx.getRange(2,1,trx.getLastRow()-1,13).getValues();
       tData.forEach(function(row){
@@ -2739,12 +2921,19 @@ function getExportData(dateFrom, dateTo) {
         if (!id) return;
         var tsDate = row[COL_TRX.TIMESTAMP];
         var ts = tsDate instanceof Date ? tsDate.getTime() : 0;
+        var jenis = String(row[COL_TRX.JENIS]||'').toUpperCase();
+        var rakAsal = '';
+        if (jenis === 'PINDAH') {
+          var mAsal = String(row[COL_TRX.KETERANGAN]||'').match(/^PINDAH DARI:\s*(.+?)(?:\s*\||$)/i);
+          if (mAsal) rakAsal = textMarkerStrip_(mAsal[1]);
+        }
         if (!txByItem[id]) txByItem[id] = [];
         txByItem[id].push({
           ts: ts,
-          jenis: String(row[COL_TRX.JENIS]||'').toUpperCase(),
+          jenis: jenis,
           qty: parseFloat(row[COL_TRX.QTY])||0,
           rak: textMarkerStrip_(row[COL_TRX.RAK]),
+          rakAsal: rakAsal,
           vendor: String(row[COL_TRX.VENDOR]||''),
           noRef: String(row[COL_TRX.NO_REF]||'')
         });
@@ -2752,12 +2941,15 @@ function getExportData(dateFrom, dateTo) {
     }
 
     // --- 3) Simulasi FIFO per item: pecah jadi batch (tiap MASUK = 1 batch),
-    //         tiap KELUAR memotong batch tertua yang masih ada sisa dulu ---
+    //         KELUAR memotong batch (prioritas rak sama, lalu fallback tertua),
+    //         PINDAH memperbarui/memecah rak batch agar lokasi & stok per rak tetap akurat ---
     var sheetsMap   = {}; // kategori -> array of batch rows
     var dateColsMap = {}; // kategori -> { 'dd/MM/yyyy': true } (hanya dalam rentang filter)
+    var seenIds     = {};
 
     Object.keys(txByItem).forEach(function(id){
-      var info = itemInfo[id] || { nama:'', spec:'', user:'', bc:'', unit:'', kategori:'Lainnya' };
+      seenIds[id] = true;
+      var info = itemInfo[id] || { nama:'', spec:'', user:'', bc:'', unit:'', kategori:'Lainnya', status:'Aktif' };
       var kategori = info.kategori || 'Lainnya';
       var txs = txByItem[id].slice().sort(function(a,b){ return a.ts - b.ts; });
 
@@ -2768,13 +2960,48 @@ function getExportData(dateFrom, dateTo) {
             receivedTs: t.ts, vendor: t.vendor, noRef: t.noRef, rak: t.rak,
             qtyIn: t.qty, remaining: t.qty, keluarByDate: {}
           });
+        } else if (t.jenis === 'PINDAH') {
+          var moveSisa = t.qty;
+          var asalKey = String(t.rakAsal||'').trim().toUpperCase();
+          var dstRak = t.rak || '-';
+          var movedSplits = [];
+          function moveFromBatch(b, take) {
+            if (take <= 0) return;
+            var hasOut = Object.keys(b.keluarByDate).length > 0;
+            if (!hasOut && take >= b.remaining - 1e-9) {
+              b.rak = dstRak;
+            } else {
+              b.qtyIn = Math.max(0, b.qtyIn - take);
+              b.remaining = Math.max(0, b.remaining - take);
+              movedSplits.push({
+                receivedTs: b.receivedTs, vendor: b.vendor, noRef: b.noRef, rak: dstRak,
+                qtyIn: take, remaining: take, keluarByDate: {}
+              });
+            }
+          }
+          if (asalKey) {
+            for (var pi = 0; pi < batches.length && moveSisa > 1e-9; pi++) {
+              var pb = batches[pi];
+              if (pb.remaining <= 1e-9) continue;
+              if (String(pb.rak||'').trim().toUpperCase() !== asalKey) continue;
+              var tk = Math.min(pb.remaining, moveSisa);
+              moveFromBatch(pb, tk);
+              moveSisa -= tk;
+            }
+          }
+          for (var pj = 0; pj < batches.length && moveSisa > 1e-9; pj++) {
+            var pb2 = batches[pj];
+            if (pb2.remaining <= 1e-9) continue;
+            var tk2 = Math.min(pb2.remaining, moveSisa);
+            moveFromBatch(pb2, tk2);
+            moveSisa -= tk2;
+          }
+          for (var ms = 0; ms < movedSplits.length; ms++) batches.push(movedSplits[ms]);
         } else if (t.jenis === 'KELUAR') {
           var sisaKeluar = t.qty;
           var dateKey = fmtDate(new Date(t.ts));
-          for (var bi = 0; bi < batches.length && sisaKeluar > 0; bi++) {
-            var b = batches[bi];
-            if (b.remaining <= 0) continue; // batch ini sudah habis, lanjut ke batch berikutnya
-            var take = Math.min(b.remaining, sisaKeluar);
+          var outRakKey = String(t.rak||'').trim().toUpperCase();
+          function applyKeluar(b, take) {
             b.remaining -= take;
             sisaKeluar -= take;
             b.keluarByDate[dateKey] = (b.keluarByDate[dateKey]||0) + take;
@@ -2783,13 +3010,25 @@ function getExportData(dateFrom, dateTo) {
               dateColsMap[kategori][dateKey] = true;
             }
           }
-          // Kalau sisaKeluar masih >0 di sini berarti data historis pernah nyeleneh
-          // (KELUAR lebih besar dari total MASUK yg tercatat sampai titik itu) --
-          // dibiarkan (tidak dialokasikan ke batch mana pun) daripada bikin batch
-          // "hantu" -- kasus ini seharusnya sudah dicegah validasi postTransaksi().
+          if (outRakKey && outRakKey !== '-') {
+            for (var bi = 0; bi < batches.length && sisaKeluar > 1e-9; bi++) {
+              var b = batches[bi];
+              if (b.remaining <= 1e-9) continue;
+              if (String(b.rak||'').trim().toUpperCase() !== outRakKey) continue;
+              applyKeluar(b, Math.min(b.remaining, sisaKeluar));
+            }
+          }
+          for (var bj = 0; bj < batches.length && sisaKeluar > 1e-9; bj++) {
+            var b2 = batches[bj];
+            if (b2.remaining <= 1e-9) continue;
+            applyKeluar(b2, Math.min(b2.remaining, sisaKeluar));
+          }
         }
       });
 
+      if (!batches.length && info.status !== 'Arsip') {
+        batches.push({ receivedTs: 0, vendor: '', noRef: '', rak: '-', qtyIn: 0, remaining: 0, keluarByDate: {} });
+      }
       if (!sheetsMap[kategori]) sheetsMap[kategori] = [];
       batches.forEach(function(b){
         sheetsMap[kategori].push({
@@ -2798,6 +3037,21 @@ function getExportData(dateFrom, dateTo) {
           rak: b.rak, qtyIn: b.qtyIn, unit: info.unit,
           keluarByDate: b.keluarByDate, stokAkhir: b.remaining
         });
+      });
+    });
+
+    // Sertakan item aktif di Master_Item yang belum memiliki transaksi sama sekali
+    Object.keys(itemInfo).forEach(function(id){
+      if (seenIds[id]) return;
+      var info = itemInfo[id];
+      if (!info || info.status === 'Arsip') return;
+      var kategori = info.kategori || 'Lainnya';
+      if (!sheetsMap[kategori]) sheetsMap[kategori] = [];
+      sheetsMap[kategori].push({
+        idItem: id, nama: info.nama, spec: info.spec, user: info.user, bc: info.bc,
+        vendor: '', noRef: '', receivedTs: 0,
+        rak: '-', qtyIn: 0, unit: info.unit,
+        keluarByDate: {}, stokAkhir: 0
       });
     });
 
@@ -2820,7 +3074,7 @@ function getExportData(dateFrom, dateTo) {
           return {
             no: idx+1, idItem: r.idItem, nama: r.nama, spec: r.spec,
             user: r.user, bc: r.bc, vendor: r.vendor, noReferensi: r.noRef,
-            receivedDate: fmtDate(new Date(r.receivedTs)), rak: r.rak,
+            receivedDate: r.receivedTs ? fmtDate(new Date(r.receivedTs)) : '', rak: r.rak,
             qtyIn: r.qtyIn, unit: r.unit,
             keluarPerTanggal: r.keluarByDate, // { 'dd/MM/yyyy': qty } -- hanya tanggal yg ada KELUAR utk batch ini
             stokAkhir: r.stokAkhir
@@ -3996,6 +4250,7 @@ function recalculateAllSaldoLocked_() {
   truncateSheetRows_(rakSld, rakOut.length + 1);
 
   SpreadsheetApp.flush();
+  bumpDataRevision_();
   return { ok:true, itemCount: out.length, rakCount: rakOut.length };
 }
 
@@ -5042,6 +5297,9 @@ function importExcel(body) {
         result.recalc = !!(rc && rc.ok);
         if (!result.recalc) { result.status = 'partial'; result.message = 'Data masuk, tapi kalkulasi ulang saldo gagal. Jalankan "Kalkulasi Ulang Stok" dari Admin Database.'; }
       }
+      if (newItems.length || autoPromote.length || toAdd.length || v.final) {
+        result.dataRevision = String(bumpDataRevision_());
+      }
       return result;
     } finally {
       if (lock) { try { lock.releaseLock(); } catch (e2) {} }
@@ -5078,13 +5336,13 @@ function aiBacaSJ(body) {
   try {
     var key = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || '';
     if (!key) {
-      return { status: 'error', message: 'AI belum dikonfigurasi. Simpan Gemini API key di menu Admin terlebih dahulu.' };
+      return { status: 'error', message: 'AI belum dikonfigurasi. Simpan GEMINI_API_KEY di Project Settings -> Script Properties Apps Script.' };
     }
     var imageBase64 = body && body.imageBase64 ? String(body.imageBase64) : '';
     if (!imageBase64) {
       return { status: 'error', message: 'Foto Surat Jalan kosong.' };
     }
-    var prompt = 'Baca dokumen Surat Jalan ini. Ekstrak: no surat jalan, tanggal dokumen, dan setiap baris item (kode/nomor item, nama material, spesifikasi, jumlah, satuan). Salin persis seperti tertulis. Kembalikan JSON sesuai skema.';
+    var prompt = 'Baca dokumen Surat Jalan ini. Ekstrak: no surat jalan, tanggal dokumen, nama vendor/supplier (kosongkan jika tidak tertulis), dan setiap baris item (kode/nomor item, nama material, spesifikasi, jumlah, satuan). Salin persis seperti tertulis. Kembalikan JSON sesuai skema.';
     var url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
     var payload = {
       contents: [{
@@ -5100,6 +5358,7 @@ function aiBacaSJ(body) {
           properties: {
             no_surat_jalan: { type: 'STRING' },
             tanggal_dokumen: { type: 'STRING' },
+            vendor: { type: 'STRING' },
             items: {
               type: 'ARRAY',
               items: {

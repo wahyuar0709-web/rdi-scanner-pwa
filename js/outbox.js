@@ -32,17 +32,173 @@ return'rid-'+Date.now()+'-'+Math.random().toString(36).slice(2,10);}
 
 // ===== SECTION: OUTBOX QUEUE (FE-01 multi-slot + flush) =====
 /* FIX FE-01: outbox multi-slot + flush on online/boot — dulu ditulis tapi tidak pernah dikirim ulang. */
-function readOutbox(){try{var raw=localStorage.getItem('rdi_trx_outbox');if(!raw)return[];var v=JSON.parse(raw);if(!v)return[];if(Array.isArray(v))return v;if(v&&v.payload)return[v];return[];}catch(e){return[];}}
-// FIX OFF-01 (2026-09-27, audit): dulu writeOutbox memakai slice(-20) → ketika antrean
-// melewati 20, transaksi offline TERLAMA hilang tanpa jejak (terbukti runtime: cap-1..cap-5
-// hilang, user tidak diberi tahu apa pun). Tiga perubahan:
-//   1) OUTBOX_MAX dinaikkan 20 → 100 (masih jauh di bawah kuota localStorage)
-//   2) saat hampir penuh: coba flush dulu, lalu beri PERINGATAN eksplisit ke user lewat
-//      bridge onOutboxFull (index.html menampilkan status bar) — tidak diam-diam lagi
-//   3) writeOutbox tidak lagi membuang entri diam-diam; ia potong hanya sebagai jaring
-//      pengaman terakhir dan MEMBUKTIKAN lewat peringatan yang sama
 var OUTBOX_MAX = 100;
 var OUTBOX_WARN_AT = 80; // mulai ingatkan_user di 80% kapasitas
+var _memOutbox = null;
+var _lsOutboxBroken = false;
+var _IDB_NAME = 'rdi_offline_db';
+var _IDB_VER = 1;
+var _idbPromise = null;
+
+function _openOfflineIDB() {
+  if (_idbPromise) return _idbPromise;
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  _idbPromise = new Promise(function (resolve) {
+    try {
+      var req = indexedDB.open(_IDB_NAME, _IDB_VER);
+      req.onupgradeneeded = function (e) {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath: 'rid' });
+        if (!db.objectStoreNames.contains('catalog')) db.createObjectStore('catalog', { keyPath: 'key' });
+      };
+      req.onsuccess = function (e) { resolve(e.target.result); };
+      req.onerror = function () { _idbPromise = null; resolve(null); };
+      req.onblocked = function () { resolve(null); };
+    } catch (e) {
+      _idbPromise = null;
+      resolve(null);
+    }
+  });
+  return _idbPromise;
+}
+
+function _idbSyncOutbox(list) {
+  return _openOfflineIDB().then(function (db) {
+    if (!db) return false;
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction(['outbox'], 'readwrite');
+        var store = tx.objectStore('outbox');
+        store.clear();
+        (list || []).forEach(function (entry, idx) {
+          var rid = (entry && entry.payload && entry.payload.requestId) || ('slot-' + idx + '-' + (entry && entry.savedAt || Date.now()));
+          store.put({ rid: String(rid), payload: entry.payload, savedAt: entry.savedAt || Date.now(), seq: idx });
+        });
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { resolve(false); };
+      } catch (e) { resolve(false); }
+    });
+  }).catch(function () { return false; });
+}
+
+function _idbReadOutbox() {
+  return _openOfflineIDB().then(function (db) {
+    if (!db) return [];
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction(['outbox'], 'readonly');
+        var req = tx.objectStore('outbox').getAll();
+        req.onsuccess = function () {
+          var rows = Array.isArray(req.result) ? req.result : [];
+          rows.sort(function (a, b) { return (a.seq || 0) - (b.seq || 0); });
+          resolve(rows.map(function (r) { return { payload: r.payload, savedAt: r.savedAt }; }));
+        };
+        req.onerror = function () { resolve([]); };
+      } catch (e) { resolve([]); }
+    });
+  }).catch(function () { return []; });
+}
+
+function hydrateOutboxFromIDB() {
+  return _idbReadOutbox().then(function (idbList) {
+    var lsList = [];
+    try {
+      var raw = localStorage.getItem('rdi_trx_outbox');
+      if (raw) {
+        var v = JSON.parse(raw);
+        if (Array.isArray(v)) lsList = v;
+        else if (v && v.payload) lsList = [v];
+      }
+    } catch (e) {}
+    if (!lsList.length && idbList.length) {
+      _memOutbox = idbList.slice();
+      try { localStorage.setItem('rdi_trx_outbox', JSON.stringify(idbList)); _lsOutboxBroken = false; }
+      catch (e) { _lsOutboxBroken = true; }
+      return idbList;
+    }
+    if (lsList.length && !idbList.length) _idbSyncOutbox(lsList);
+    return lsList;
+  });
+}
+
+function saveCatalogCache(rows, rev) {
+  var list = Array.isArray(rows) ? rows.map(function (r) {
+    return {
+      id: r.id || '', nama: r.nama || '', spec: r.spec || '',
+      kategori: r.kategori || '', rak: r.rak || '', unit: r.unit || '',
+      qty: r.qty != null ? r.qty : 0, minStock: r.minStock != null ? r.minStock : 0,
+      user: r.user || '', status: r.status || '', arsip: r.arsip || '',
+      tglMasuk: r.tglMasuk || '', tglTerakhirMasuk: r.tglTerakhirMasuk || '',
+      bc: r.bc || ''
+    };
+  }) : [];
+  var rec = { key: 'allRows', rows: list, savedAt: Date.now(), count: list.length, rev: rev ? String(rev) : '' };
+  return _openOfflineIDB().then(function (db) {
+    if (!db) return false;
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction(['catalog'], 'readwrite');
+        tx.objectStore('catalog').put(rec);
+        tx.oncomplete = function () { resolve(rec); };
+        tx.onerror = function () { resolve(false); };
+      } catch (e) { resolve(false); }
+    });
+  }).catch(function () { return false; });
+}
+
+function loadCatalogCache() {
+  return _openOfflineIDB().then(function (db) {
+    if (!db) return null;
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction(['catalog'], 'readonly');
+        var req = tx.objectStore('catalog').get('allRows');
+        req.onsuccess = function () {
+          var v = req.result;
+          resolve(v && Array.isArray(v.rows) ? v : null);
+        };
+        req.onerror = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  }).catch(function () { return null; });
+}
+
+function clearCatalogCache() {
+  return _openOfflineIDB().then(function (db) {
+    if (!db) return false;
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction(['catalog'], 'readwrite');
+        tx.objectStore('catalog').delete('allRows');
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { resolve(false); };
+      } catch (e) { resolve(false); }
+    });
+  }).catch(function () { return false; });
+}
+
+function __outboxNotifyChanged() {
+  try {
+    var c = window.__rdiConfig || {};
+    if (typeof c.onOutboxChanged === 'function') c.onOutboxChanged();
+  } catch (e) {}
+}
+
+function readOutbox(){
+  if(_lsOutboxBroken&&Array.isArray(_memOutbox))return _memOutbox.slice();
+  try{
+    var raw=localStorage.getItem('rdi_trx_outbox');
+    if(!raw)return[];
+    var v=JSON.parse(raw);
+    if(!v)return[];
+    if(Array.isArray(v))return v;
+    if(v&&v.payload)return[v];
+    return[];
+  }catch(e){
+    return Array.isArray(_memOutbox)?_memOutbox.slice():[];
+  }
+}
+
 function __outboxFull(note) {
   try {
     var c = window.__rdiConfig || {};
@@ -50,18 +206,21 @@ function __outboxFull(note) {
   } catch (e) {}
 }
 function writeOutbox(list) {
+  var next = Array.isArray(list) ? list.slice() : [];
+  if (next.length > OUTBOX_MAX) {
+    __outboxFull('trimmed');
+    next = next.slice(next.length - OUTBOX_MAX);
+  }
+  _memOutbox = next.slice();
+  _idbSyncOutbox(next);
   try {
-    if (!list || !list.length) { localStorage.removeItem('rdi_trx_outbox'); return; }
-    if (list.length > OUTBOX_MAX) {
-      // jaring pengaman terakhir — TETAP diberi tahu, tidak pernah diam
-      __outboxFull('trimmed');
-      list = list.slice(list.length - OUTBOX_MAX);
-    }
-    localStorage.setItem('rdi_trx_outbox', JSON.stringify(list));
+    if (!next.length) { localStorage.removeItem('rdi_trx_outbox'); _lsOutboxBroken = false; }
+    else { localStorage.setItem('rdi_trx_outbox', JSON.stringify(next)); _lsOutboxBroken = false; }
   } catch (e) {
-    // kuota penuh / storage diblokir: beri tahu, jangan diam
+    _lsOutboxBroken = true;
     __outboxFull('storage-error');
   }
+  __outboxNotifyChanged();
 }
 function pushOutbox(payload) {
   if (!payload) return;
@@ -84,7 +243,7 @@ function removeOutboxByRequestId(rid){if(!rid){try{var c=window.__rdiConfig||{};
 var _outboxFlushing=false;var _outboxRetryTimer=null;
 function scheduleOutboxRetry(){if(_outboxRetryTimer)return;_outboxRetryTimer=setTimeout(function(){_outboxRetryTimer=null;flushOutbox();},30000);}
 function flushOutbox(){if(_outboxFlushing)return Promise.resolve();var VIEWER_MODE=__rdiGet('isViewerMode');var GAS_URL=__rdiGet('getGasUrl');if(VIEWER_MODE||!GAS_URL)return Promise.resolve();if(typeof navigator!=='undefined'&&navigator.onLine===false)return Promise.resolve();if(!readOutbox().length)return Promise.resolve();_outboxFlushing=true;
-function step(){var list=readOutbox();if(!list.length||(typeof navigator!=='undefined'&&navigator.onLine===false)){_outboxFlushing=false;return Promise.resolve();}
+function step(){var list=readOutbox();if(!list.length||(typeof navigator!=='undefined'&&navigator.onLine===false)){_outboxFlushing=false;__outboxNotifyChanged();return Promise.resolve();}
 var entry=list[0];if(!entry||!entry.payload){writeOutbox(list.slice(1));return step();}
 return gasPost(entry.payload).then(function(res){var rid=entry.payload.requestId;
 if(res&&(res.status==='ok'||res.status==='partial')){removeOutboxByRequestId(rid);return step();}
@@ -100,4 +259,4 @@ _outboxFlushing=false;scheduleOutboxRetry();return Promise.resolve();
 }).catch(function(){_outboxFlushing=false;scheduleOutboxRetry();return Promise.resolve();});}
 return step();}
 
-window.gasGet=gasGet;window.gasPost=gasPost;window.flushOutbox=flushOutbox;window.readOutbox=readOutbox;window.writeOutbox=writeOutbox;window.pushOutbox=pushOutbox;window.removeOutboxByRequestId=removeOutboxByRequestId;window.genRequestId=genRequestId;window.checkUrl=checkUrl;
+window.gasGet=gasGet;window.gasPost=gasPost;window.flushOutbox=flushOutbox;window.readOutbox=readOutbox;window.writeOutbox=writeOutbox;window.pushOutbox=pushOutbox;window.removeOutboxByRequestId=removeOutboxByRequestId;window.genRequestId=genRequestId;window.checkUrl=checkUrl;window.hydrateOutboxFromIDB=hydrateOutboxFromIDB;window.saveCatalogCache=saveCatalogCache;window.loadCatalogCache=loadCatalogCache;window.clearCatalogCache=clearCatalogCache;

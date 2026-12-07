@@ -202,7 +202,7 @@ function makeSheet(name, initial) {
         const nr = a, nc = c !== undefined ? c : (data[0] ? data[0].length : 0);
         return makeRange(data, 0, 0, nr, nc);
       }
-      const r0 = a - 1, c0 = b - 1, nr = c, nc = d === undefined ? 1 : d;
+      const r0 = a - 1, c0 = b - 1, nr = c === undefined ? 1 : c, nc = d === undefined ? 1 : d;
       /* 2026-09-27: Apps Script asli melempar kalau jumlah baris/kolom < 1.
        * Fake range diam-diam menelonjong, jadi bug production lolos L1. Meniru
        * validasi ini BIAR L1 menangkap kelas bug yang sama di tempat lain. */

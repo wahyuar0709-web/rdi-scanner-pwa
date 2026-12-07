@@ -17,7 +17,7 @@ const ALLOWED_ROOT = new Set([
   'Code.gs', 'appsscript.json', 'index.html', 'scanner.html', 'sw.js', 'manifest.json',
   'icon-192.png', 'icon-512.png',
   'js', 'tests', 'anti-slop', 'apps-script', 'poc', 'package.json',
-  'node_modules', 'package-lock.json', 'src'
+  'node_modules', 'package-lock.json', 'src', 'server.js', 'bun.lock'
 ]);
 const rootEntries = fs.readdirSync(ROOT);
 const stray = rootEntries.filter((n) => !ALLOWED_ROOT.has(n));

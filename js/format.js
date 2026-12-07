@@ -148,3 +148,74 @@ function fmtNum(v) {
   var ribuan = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return (neg ? '-' : '') + (p[1] ? ribuan + ',' + p[1] : ribuan);
 }
+
+/* ===== Surat Jalan AI: fuzzy matching kandidat master & konversi satuan ===== */
+function sjStrSim(a, b) {
+  a = String(a || '');
+  b = String(b || '');
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  var m = a.length, n = b.length, prev = new Array(n + 1), cur, i, j;
+  for (j = 0; j <= n; j++) prev[j] = j;
+  for (i = 1; i <= m; i++) {
+    cur = [i];
+    for (j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return Math.round(100 * (1 - (prev[n] / Math.max(m, n))));
+}
+
+function sjMatchCandidates(it, rows, maxCount) {
+  if (!it || !Array.isArray(rows) || !rows.length) return [];
+  var limit = maxCount || 3;
+  var qKode = String(it.kode || '').trim().toUpperCase();
+  var qNama = String(it.nama || '').trim();
+  var qSpec = String(it.spec || '').trim();
+  var scored = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r || !r.id || _isArsip(r)) continue;
+    var rId = String(r.id || '').trim().toUpperCase();
+    var rNama = String(r.nama || '').trim();
+    var rSpec = String(r.spec || '').trim();
+    var idScore = qKode.length >= 3 ? sjStrSim(qKode, rId) : 0;
+    var nameScore = 0;
+    if (qNama && rNama) {
+      var fwd = fuzzyScore(rNama, qNama, false);
+      var rev = fuzzyScore(qNama, rNama, false);
+      if (fwd >= 100 || rev >= 100) {
+        var minL = Math.min(rNama.length, qNama.length);
+        var maxL = Math.max(rNama.length, qNama.length, 1);
+        nameScore = 90 + Math.round(10 * (minL / maxL));
+      } else {
+        nameScore = Math.max(fwd, rev * 0.9, sjStrSim(qNama.toLowerCase(), rNama.toLowerCase()) * 0.9);
+      }
+      if (qSpec && rSpec) {
+        var sp = Math.max(fuzzyScore(rSpec, qSpec, false), sjStrSim(qSpec.toLowerCase(), rSpec.toLowerCase()));
+        if (sp >= 75) nameScore = Math.min(100, nameScore + 6);
+        else if (sp < 25) nameScore = Math.max(0, nameScore - 6);
+      }
+    }
+    var pct = Math.min(100, Math.max(0, Math.round(Math.max(idScore, nameScore))));
+    if (pct >= 45) {
+      scored.push({ item: r, pct: pct, viaId: idScore >= nameScore && idScore >= 75 });
+    }
+  }
+  scored.sort(function (a, b) {
+    if (b.pct !== a.pct) return b.pct - a.pct;
+    if (a.viaId !== b.viaId) return a.viaId ? -1 : 1;
+    return String(a.item.id || '').localeCompare(String(b.item.id || ''));
+  });
+  return scored.slice(0, limit);
+}
+
+function sjCalcEffectiveQty(qtyRaw, factorRaw) {
+  var q = parseQty(qtyRaw);
+  if (!isFinite(q) || q <= 0) q = 1;
+  var f = parseQty(factorRaw);
+  if (!isFinite(f) || f <= 0) f = 1;
+  return Math.round(q * f * 1000) / 1000;
+}
+

@@ -1,4 +1,4 @@
-const CACHE = 'rdi-stok-v112'; // bump cache whenever the app shell changes
+const CACHE = 'rdi-stok-v119'; // bump cache whenever the app shell changes
 const ASSETS = [
   './',
   './index.html',

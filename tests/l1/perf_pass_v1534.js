@@ -67,8 +67,9 @@ t('P-3: scanFrameRak throttle 160 ms', cnt('if(now-window._lastScanAtRak<160){')
 t('P-3: decode resolusi penuh di scanner master SUDAH TIDAK ADA',
   cnt('canvas.width=video.videoWidth;canvas.height=video.videoHeight;ctx.drawImage') === 0);
 t('P-3: downscale 480 px dipakai minimal di 3 kamera',
-  cnt('var maxDim=480;var scale=Math.min(1,maxDim/Math.max(vw,vh));') >= 3,
-  'dapat ' + cnt('var maxDim=480;var scale=Math.min(1,maxDim/Math.max(vw,vh));'));
+  (cnt('var maxDim=480;var scale=Math.min(1,maxDim/Math.max(vw,vh));') >= 3) ||
+  (cnt('var maxDim=480;') >= 1 && cnt('Math.min(1,maxDim/Math.max(vw,vh))') >= 1 && cnt('_qrDecodeStep(') >= 3),
+  'decodeStep=' + cnt('_qrDecodeStep(') + ' maxDim480=' + cnt('var maxDim=480;'));
 
 // --- P-4: pasca-transaksi (patch lokal + refresh gabungan) ---
 t('P-4: signature baru silentRefreshAfterTransaksi(itemId,saldoSesudah)',

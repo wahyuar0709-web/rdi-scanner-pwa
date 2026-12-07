@@ -151,6 +151,16 @@ Every audit finding must contain:
 
 Do not silently fix findings during a read-only audit. Report first; apply fixes only when the user has moved the session into an explicit fix/edit scope.
 
+## I. Workflow Perbaikan Berurutan (Bikin - Tes - Review)
+
+Saat mengerjakan daftar perbaikan atau upgrade bertahap:
+
+1. **Satu per satu berurutan** - Selesaikan satu item penuh sebelum berpindah ke item berikutnya. Jangan mencampur implementasi banyak item dalam satu siklus.
+2. **Wajib melewati 3 tahap untuk setiap item:**
+   - **Bikin**: Implementasikan perubahan teknis dan UI/UX sesuai `DESIGN.md`, kontrak `AGENTS.md`, serta `sw_shell_cache_gate.js` bila aset shell berubah.
+   - **Tes**: Jalankan verifikasi eksekutabel (`node tests/run-l1.js`, lint/compile, serta skenario uji spesifik untuk item tersebut di L1/L2 sesuai ketersediaan runtime) sampai semua lulus.
+   - **Review**: Tinjau ulang diff kode, potensi regresi, keamanan/XSS, aksesibilitas (`DESIGN.md` target sentuh >=44px, kontras, `aria-live`), dan laporkan hasil jujur level verifikasi (`L1`-`L5`) sebelum lanjut ke item berikutnya.
+
 <!-- antislop:start -->
 ## antislop
 
