@@ -9,11 +9,18 @@
     "url": "https://github.com/wahyuar0709-web/rdi-scanner-pwa.git"
   },
   "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node -e \"console.log('Static site ready')\"",
+    "lint": "node --check server.js && node tests/l1/js_parse_gate.js",
     "test": "node tests/run-l1.js",
     "test:l1": "node tests/run-l1.js",
     "test:l2": "node tests/run-l2.js"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
   }
 }
