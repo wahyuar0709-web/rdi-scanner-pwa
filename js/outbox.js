@@ -94,6 +94,7 @@ if(res&&(res.status==='ok'||res.status==='partial')){removeOutboxByRequestId(rid
 // branch `status==='error'` di bawah dan entri dihapus permanen padahal mungkin sudah commit
 // di server. Ancaman nyata: transaksi hilang diam-diam, lalu operator input ulang = duplikat.
 if(res&&(res.unknown||res.uncertain)){var cu=__rdiCfg();if(typeof cu.onFlushUncertain==='function')cu.onFlushUncertain(res.message);else console.warn('[outbox]',res.message||'Hasil belum pasti — transaksi disimpan di antrean');_outboxFlushing=false;scheduleOutboxRetry();return Promise.resolve();}
+if(res&&res.needLogin){var cl=__rdiCfg();if(typeof cl.onFlushUncertain==='function')cl.onFlushUncertain(res.message||'Sesi berakhir — login ulang untuk mengirim antrean.');else console.warn('[outbox]',res.message||'Sesi berakhir — transaksi disimpan di antrean');_outboxFlushing=false;return Promise.resolve();}
 if(res&&res.status==='error'){removeOutboxByRequestId(rid);var c=__rdiCfg();if(typeof c.onFlushError==='function')c.onFlushError(res.message);else console.warn('[outbox]',res.message||'Retry transaksi gagal');_outboxFlushing=false;return Promise.resolve();}
 _outboxFlushing=false;scheduleOutboxRetry();return Promise.resolve();
 }).catch(function(){_outboxFlushing=false;scheduleOutboxRetry();return Promise.resolve();});}

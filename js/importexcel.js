@@ -409,42 +409,84 @@
     setBox(h);
     setImportBusy(false); /* pratinjau sudah tampil — modal tidak lagi "sibuk" */
   }
-  function apply(btn) {
-    if (!state || !state.dry) return;
-    var d = state.dry;
-    if (!confirm('Tambahkan ' + d.itemsNew + ' item baru, ' + d.masukAdd + ' MASUK dan ' + d.keluarAdd + ' KELUAR ke spreadsheet? Backup Transaksi_Log dibuat otomatis. Jangan scan transaksi selama proses berjalan.')) return;
-    /* v5.30 IMP-10: promote mengganti ID item lama di master & riwayat — butuh konfirmasi sendiri */
-    if (d.autoPromote && d.autoPromote.length) {
-      var exP = d.autoPromote.slice(0, 3).map(function (x) { return x.autoId + ' → ' + x.newId; }).join(', ');
-      if (!confirm('AUTO MATCH: ' + (d.autoPromoteCount || d.autoPromote.length) + ' item sementara akan DI-UPDATE ke kode aslinya (' + exP + '). ID lama di Master_Item & riwayat transaksi diganti kode baru. Lanjutkan?')) { setImportBusy(false); btn.disabled = false; return; }
-    }
-    /* v5.29 IMP-04: dupNameSpec kini butuh konfirmasi kedua (dulu hanya peringatan teks) */
-    if (d.dupNameSpec && d.dupNameSpec.length) {
-      var exDup = d.dupNameSpec.slice(0, 3).map(function (x) { return x.id + ' ≈ ' + x.existingId; }).join(', ');
-      if (!confirm('PERINGATAN DOBEL: ' + (d.dupNameSpecCount || d.dupNameSpec.length) + '+ item baru Nama+Spesifikasi sama dengan item lama ber-ID lain (' + exDup + '). Lanjutkan tetap? Item ganda bisa terbentuk.')) { setImportBusy(false); btn.disabled = false; return; }
-    }
+  function askConfirm(opts) {
+    if (typeof root.rdiConfirm === 'function') return root.rdiConfirm(opts);
+    return Promise.resolve(typeof confirm === 'function' ? confirm(typeof opts === 'string' ? opts : (opts && opts.message) || '') : false);
+  }
+  function runCommitFrom(btn) {
+    if (!state || !state.parsed || !state.resume) return;
+    var entries = state.parsed.entries, items = state.parsed.items, total = Math.max(1, Math.ceil(entries.length / CHUNK));
     setImportBusy(true);
-    btn.disabled = true;
-    var entries = state.parsed.entries, items = state.parsed.items, total = Math.max(1, Math.ceil(entries.length / CHUNK)), k = 0, sum = { masuk: 0, keluar: 0, items: 0, skip: 0 };
+    if (btn) btn.disabled = true;
+    function failBox(label) {
+      var r = state.resume;
+      setImportBusy(false);
+      setBox(msg('err', label) + '<div style="margin-top:8px"><button type="button" class="btn btn-primary btn-sm" id="import-xl-retry" onclick="importXlRetry(this)">Coba Lagi dari Bagian ' + (r.k + 1) + '/' + total + '</button></div>');
+    }
     function step() {
+      var r = state.resume;
+      var k = r.k, sum = r.sum;
       setBox(busyMsg('Mengimpor bagian ' + (k + 1) + ' dari ' + total + '...', Math.round(k / total * 100)));
       var body = { action: 'importExcel', mode: 'commit', entries: entries.slice(k * CHUNK, (k + 1) * CHUNK), items: k === 0 ? items : [], backup: k === 0, final: k === total - 1 };
       root.gasPost(body).then(function (res) {
-        if (!res || res.status !== 'ok') { setImportBusy(false); setBox(msg('err', 'Berhenti di bagian ' + (k + 1) + '/' + total + ': ' + ((res && res.message) || 'error') + '. Aman diulang — data yang sudah masuk tidak akan digandakan.')); return; }
+        if (!res || res.status !== 'ok') { failBox('Berhenti di bagian ' + (k + 1) + '/' + total + ': ' + ((res && res.message) || 'error') + '. Aman diulang — data yang sudah masuk tidak akan digandakan.'); return; }
         sum.masuk += res.masukAdd; sum.keluar += res.keluarAdd; sum.items += res.itemsNew; sum.skip += res.alreadyExist;
-        k++;
-        if (k < total) { step(); return; }
+        r.k++;
+        if (r.k < total) { step(); return; }
+        state.resume = null;
         setBox(msg('ok', 'Selesai: ' + sum.items + ' item baru, ' + sum.masuk + ' MASUK, ' + sum.keluar + ' KELUAR ditambahkan; ' + sum.skip + ' sudah ada. Saldo sudah dihitung ulang' + (res.backupSheet ? ' · backup: ' + res.backupSheet : '') + '.'));
         setImportBusy(false);
         if (typeof root.loadData === 'function') { try { root.loadData(); } catch (e) {} }
-      }).catch(function (e) { setImportBusy(false); setBox(msg('err', 'Gagal di bagian ' + (k + 1) + '/' + total + ': ' + (e && e.message ? e.message : 'network') + '. Aman diulang.')); });
+      }).catch(function (e) { failBox('Gagal di bagian ' + (k + 1) + '/' + total + ': ' + (e && e.message ? e.message : 'network') + '. Aman diulang.'); });
     }
     step();
   }
-  root.RdiImport = { pick: pick, onFile: onFile, apply: apply };
+  function apply(btn) {
+    if (!state || !state.dry) return;
+    var d = state.dry;
+    var chain = askConfirm({
+      title: 'Terapkan Import Excel?',
+      message: 'Tambahkan ' + d.itemsNew + ' item baru, ' + d.masukAdd + ' MASUK dan ' + d.keluarAdd + ' KELUAR ke spreadsheet? Backup Transaksi_Log dibuat otomatis. Jangan scan transaksi selama proses berjalan.',
+      confirmLabel: 'Terapkan'
+    });
+    chain = chain.then(function (ok) {
+      if (!ok) return false;
+      /* v5.30 IMP-10: promote mengganti ID item lama di master & riwayat — butuh konfirmasi sendiri */
+      if (d.autoPromote && d.autoPromote.length) {
+        var exP = d.autoPromote.slice(0, 3).map(function (x) { return x.autoId + ' → ' + x.newId; }).join(', ');
+        return askConfirm({
+          title: 'Konfirmasi Auto Match',
+          message: 'AUTO MATCH: ' + (d.autoPromoteCount || d.autoPromote.length) + ' item sementara akan DI-UPDATE ke kode aslinya (' + exP + '). ID lama di Master_Item & riwayat transaksi diganti kode baru. Lanjutkan?',
+          confirmLabel: 'Lanjutkan',
+          danger: true
+        });
+      }
+      return true;
+    }).then(function (ok) {
+      if (!ok) return false;
+      /* v5.29 IMP-04: dupNameSpec kini butuh konfirmasi kedua (dulu hanya peringatan teks) */
+      if (d.dupNameSpec && d.dupNameSpec.length) {
+        var exDup = d.dupNameSpec.slice(0, 3).map(function (x) { return x.id + ' ≈ ' + x.existingId; }).join(', ');
+        return askConfirm({
+          title: 'Peringatan Item Serupa',
+          message: 'PERINGATAN DOBEL: ' + (d.dupNameSpecCount || d.dupNameSpec.length) + '+ item baru Nama+Spesifikasi sama dengan item lama ber-ID lain (' + exDup + '). Lanjutkan tetap? Item ganda bisa terbentuk.',
+          confirmLabel: 'Tetap Lanjutkan',
+          danger: true
+        });
+      }
+      return true;
+    }).then(function (ok) {
+      if (!ok) { setImportBusy(false); if (btn) btn.disabled = false; return; }
+      state.resume = { k: 0, sum: { masuk: 0, keluar: 0, items: 0, skip: 0 } };
+      runCommitFrom(btn);
+    });
+    return chain;
+  }
+  root.RdiImport = { pick: pick, onFile: onFile, apply: apply, retry: importXlRetry };
   /* Pembungkus global bernama — dipanggil dari atribut onclick/onchange di index.html (pemeriksa handler L1 mencari `function nama(`). */
   function importXlPick() { return pick(); }
   function importXlOnFile(input) { return onFile(input); }
   function importXlApply(btn) { return apply(btn); }
-  root.importXlPick = importXlPick; root.importXlOnFile = importXlOnFile; root.importXlApply = importXlApply;
+  function importXlRetry(btn) { return runCommitFrom(btn); }
+  root.importXlPick = importXlPick; root.importXlOnFile = importXlOnFile; root.importXlApply = importXlApply; root.importXlRetry = importXlRetry;
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

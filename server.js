@@ -3,7 +3,6 @@ const path = require('path');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = '0.0.0.0';
 
 app.disable('x-powered-by');
 
@@ -19,6 +18,14 @@ app.use(
   })
 );
 
-app.listen(PORT, HOST, () => {
-  console.log(`RDI Scanner PWA listening on http://${HOST}:${PORT}`);
+const server = app.listen(PORT, () => {
+  console.log(`RDI Scanner PWA listening on http://localhost:${PORT}`);
 });
+
+function shutdown() {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1000).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

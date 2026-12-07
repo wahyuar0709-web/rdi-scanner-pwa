@@ -3128,6 +3128,21 @@ function addAsetUnit(body) {
     var tanggalMasuk = body.tanggalMasuk ? new Date(body.tanggalMasuk) : new Date();
     var now = new Date();
 
+    var requestId = String(body.requestId || '').trim();
+    var cache     = requestId ? CacheService.getScriptCache() : null;
+    var cacheKey  = null;
+    if (requestId) {
+      var sigA = kodeAlat + '|' + jumlah + '|' + String(body.tanggalMasuk || '');
+      try {
+        sigA = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, sigA)).substring(0, 16);
+      } catch (e) { sigA = 'nosig'; }
+      cacheKey = 'aset_add_' + requestId + '_' + sigA;
+      try {
+        var cachedFast = cache.get(cacheKey);
+        if (cachedFast) return JSON.parse(cachedFast);
+      } catch (e) {}
+    }
+
     var lock = LockService.getScriptLock();
     try {
       lock.waitLock(15000);
@@ -3137,6 +3152,12 @@ function addAsetUnit(body) {
 
     var createdUnitIds = [];
     try {
+      if (cache && cacheKey) {
+        try {
+          var cachedLocked = cache.get(cacheKey);
+          if (cachedLocked) return JSON.parse(cachedLocked);
+        } catch (e) {}
+      }
       var unitRows = [];
       var logRows  = [];
       var nextTrxId = generateAsetLogTrxId_();
@@ -3171,7 +3192,11 @@ function addAsetUnit(body) {
       try { lock.releaseLock(); } catch (e) {}
     }
 
-    return { status:'ok', kodeAlat: kodeAlat, unitIds: createdUnitIds, jumlah: createdUnitIds.length };
+    var okRes = { status:'ok', kodeAlat: kodeAlat, unitIds: createdUnitIds, jumlah: createdUnitIds.length };
+    if (cache && cacheKey) {
+      try { cache.put(cacheKey, JSON.stringify(okRes), 21600); } catch (e) {}
+    }
+    return okRes;
   } catch (err) {
     console.error('addAsetUnit error: ' + (err && err.stack ? err.stack : err));
     return genericError_('addAsetUnit');
@@ -3233,6 +3258,21 @@ function recordAsetMovement(body) {
 
     var admin = safeCell_(String(body.verifiedAdmin || body.admin || 'Admin')); /* FIX BE-05 */
 
+    var requestId = String(body.requestId || '').trim();
+    var cache     = requestId ? CacheService.getScriptCache() : null;
+    var cacheKey  = null;
+    if (requestId) {
+      var sigM = JSON.stringify([unitId, activity, String(body.kodeMesin || ''), String(body.vendor || ''), String(body.keterangan || '')]);
+      try {
+        sigM = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, sigM)).substring(0, 16);
+      } catch (e) { sigM = 'nosig'; }
+      cacheKey = 'aset_mov_' + requestId + '_' + sigM;
+      try {
+        var cachedFastM = cache.get(cacheKey);
+        if (cachedFastM) return JSON.parse(cachedFastM);
+      } catch (e) {}
+    }
+
     var lock = LockService.getScriptLock();
     try {
       lock.waitLock(15000);
@@ -3241,6 +3281,12 @@ function recordAsetMovement(body) {
     }
 
     try {
+      if (cache && cacheKey) {
+        try {
+          var cachedLockedM = cache.get(cacheKey);
+          if (cachedLockedM) return JSON.parse(cachedLockedM);
+        } catch (e) {}
+      }
       var found = findAsetUnitRow_(unitId);
       if (!found) return { status:'error', message:'Unit_ID "' + unitId + '" tidak ditemukan di ' + SHEET_ASET_UNIT };
 
@@ -3300,11 +3346,15 @@ function recordAsetMovement(body) {
 
       SpreadsheetApp.flush();
 
-      return {
+      var movRes = {
         status:'ok', unitId: unitId, activity: activity,
         statusSebelum: currentStatus, statusSesudah: newStatus,
         lokasiSesudah: newLokasi, cycleId: newCycleId, counter: newCounter
       };
+      if (cache && cacheKey) {
+        try { cache.put(cacheKey, JSON.stringify(movRes), 21600); } catch (e) {}
+      }
+      return movRes;
     } finally {
       try { lock.releaseLock(); } catch (e) {}
     }
