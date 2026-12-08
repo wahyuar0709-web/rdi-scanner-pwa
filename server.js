@@ -18,8 +18,8 @@ app.use(
   })
 );
 
-const server = app.listen(PORT, () => {
-  console.log(`RDI Scanner PWA listening on http://localhost:${PORT}`);
+const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`RDI Scanner PWA listening on http://0.0.0.0:${PORT}`);
 });
 
 function shutdown() {

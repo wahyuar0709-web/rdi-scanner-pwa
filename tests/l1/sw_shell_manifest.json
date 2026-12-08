@@ -1,6 +1,6 @@
 {
-  "cache": "rdi-stok-v119",
+  "cache": "rdi-stok-v121",
   "files": 17,
-  "hash": "1346fe6cd9a106d182920b6fb16f188af01f85f84e1ba71f8866b5cd855eb1e6",
+  "hash": "78f0dcfee01d5cf6c49afb13dea024b1b87cf710c8680d73357cc552c111eea8",
   "note": "Regenerasi: node tests/l1/sw_shell_cache_gate.js --print"
 }
