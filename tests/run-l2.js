@@ -28,6 +28,7 @@ const SUITE_TIMEOUT_MS = 1800000; // 2026-10-14: 900 s -> 1800 s. Bukti: r2_brow
 const TEST_CDP_PORTS = [8781, 8782, 9337, 9338, 9371, 9372, 9373, 9374, 9375, 9376, 9392, 9393, 9423, 9424, 9425, 9426, 9430, 9431, 9432, 9433, 9582, 9583, 9584, 9585, 9627, 9628, 9629, 9630, 9631, 9632]; // 9582/83 = r2_ux_measured, 9584/85 = r2_ux_states, 9627/28 = r2_arsip_search, 9629/30 = r2_qty0_last, 9631/32 = r2_perf_pass, 9392/93 = r2_camera_qr_decode
 
 function killTestChrome() {
+  if (process.platform !== 'win32') return;
   // Hanya chrome yang punya --remote-debugging-port milik test L2.
   try {
     spawnSync(
@@ -59,6 +60,7 @@ function listSuites() {
 }
 
 function killL2Ports() {
+  if (process.platform !== 'win32') return;
   const ports = [8781, 8782, 9338, 9392, 9393, 9582, 9583, 9584, 9585, 9627, 9628, 9629, 9630, 9631, 9632];
   for (const port of ports) {
     try {

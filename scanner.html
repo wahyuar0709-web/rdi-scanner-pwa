@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Scan QR – Kartu Stok RDI</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -101,7 +101,7 @@ body{background:#0f172a;color:#e2e8f0;font-family:'Segoe UI',system-ui,sans-seri
 </div>
 
 <div class="ft">
-  <div class="status scanning" id="status">Menginisialisasi kamera…</div>
+  <div class="status scanning" id="status" role="status" aria-live="polite">Menginisialisasi kamera…</div>
   <button class="btn btn-torch" id="btn-torch" style="display:none" onclick="toggleTorch()" aria-label="Nyalakan/matikan lampu obor">Lampu</button>
   <button class="btn btn-close" onclick="closeScanner()">✕ Tutup</button>
 </div>
@@ -160,7 +160,7 @@ function closeScanner(){
   setTimeout(function(){
     if(!window.closed){
       if(history.length>1) history.back();
-      else { document.body.innerHTML='<p style="padding:24px;font-family:sans-serif">Scanner ditutup. Kembali ke aplikasi.</p>'; }
+      else { document.body.innerHTML='<div style="padding:24px;font-family:sans-serif"><p style="margin-bottom:16px">Scanner ditutup.</p><a href="./index.html" style="display:inline-flex;align-items:center;min-height:44px;padding:10px 18px;background:#1a3a7a;color:#fff;text-decoration:none;border-radius:8px;font-weight:600">Kembali ke Aplikasi</a></div>'; }
     }
   },400);
 }

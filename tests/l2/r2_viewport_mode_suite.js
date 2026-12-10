@@ -1,12 +1,13 @@
-/* L2 viewport_mode (2026-09-25): tes 4 kombinasi tampilan — HP/Desktop × Viewer/Editor.
- * Tiap kombinasi divalidasi: class body viewer-mode, bentuk nav (sidebar editor desktop
- * 80px / tabbar viewer), padding body, tinggi section cetak (vh-56 editor desktop,
+/* L2 viewport_mode (2026-09-25, disinkronkan 2026-12-10): tes 4 kombinasi tampilan — HP/Desktop × Viewer/Editor.
+ * Tiap kombinasi divalidasi: class body viewer-mode, bentuk nav (#rdi-sidebar editor desktop
+ * 260px / tabbar viewer), padding/margin konten, tinggi section cetak (vh-56 editor desktop,
  * vh-104 viewer desktop, vh-122 mobile) + overlap bar vs list = 0, switchTab jalan,
  * tanpa page/console error. Boot: mock 4 rows via HTTP /gas. */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png' };
@@ -57,11 +58,11 @@ const PHONE = { width: 430, height: 932, deviceScaleFactor: 2, mobile: true };
 async function main() {
   await new Promise(r => server.listen(HTTP_PORT, r));
   const ud = path.join(require('os').tmpdir(), 'rdi-vpmode-' + Date.now());
-  const chrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+  const chrome = spawn(resolveChrome(), chromeArgs([
     '--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1366,768',
     'about:blank'
-  ], { stdio: 'ignore' });
+  ]), { stdio: 'ignore' });
 
   const pageErrors = [];
   const consoleErrors = [];
@@ -125,8 +126,9 @@ async function main() {
     };
 
     // helper ekspresi metrik layout (dipakai ulang per kombinasi)
-    const NAV_RECT = "(function(){var n=document.getElementById('main-tabnav');var r=n?n.getBoundingClientRect():{left:-1,top:-1,width:0,height:0,bottom:-1};var cs=n?getComputedStyle(n):{};return {left:Math.round(r.left),top:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),bottom:Math.round(r.bottom),pos:cs.position};})()";
-    const BODY_PAD = "(function(){return {pad:getComputedStyle(document.body).paddingLeft,vw:Math.round(window.innerWidth),vh:Math.round(window.innerHeight)};})()";
+    const NAV_RECT = "(function(){var n=document.getElementById('main-tabnav');var r=n?n.getBoundingClientRect():{left:-1,top:-1,width:0,height:0,bottom:-1};var cs=n?getComputedStyle(n):{};return {left:Math.round(r.left),top:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),bottom:Math.round(r.bottom),pos:cs.position,disp:cs.display};})()";
+    const SIDEBAR_RECT = "(function(){var s=document.getElementById('rdi-sidebar');var r=s?s.getBoundingClientRect():{left:-1,top:-1,width:0,height:0,bottom:-1};var cs=s?getComputedStyle(s):{};var n=document.getElementById('main-tabnav');var ncs=n?getComputedStyle(n):{};return {left:Math.round(r.left),top:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),bottom:Math.round(r.bottom),pos:cs.position,disp:cs.display,tabDisp:ncs.display};})()";
+    const BODY_PAD = "(function(){var tb=document.querySelector('.topbar');var mc=document.getElementById('main-content');return {pad:getComputedStyle(document.body).paddingLeft,tbMargin:tb?getComputedStyle(tb).marginLeft:'',mcMargin:mc?getComputedStyle(mc).marginLeft:'',vw:Math.round(window.innerWidth),vh:Math.round(window.innerHeight)};})()";
     const CETAK_RECT = "(function(){window.switchTab('cetak');return 'ok';})()";
     const CETAK_DETAIL = "(function(){var s=document.getElementById('section-cetak');var b=document.getElementById('cetak-action-bar');var l=document.getElementById('cetak-item-list');if(!s||!b||!l)return {miss:true};var sr=s.getBoundingClientRect(),br=b.getBoundingClientRect(),lr=l.getBoundingClientRect();var overlap=Math.round(Math.max(0,lr.bottom-br.top));return {secH:Math.round(sr.height),barInSec:br.bottom<=sr.bottom+1&&br.top>=sr.top-1,listBeforeBar:lr.bottom<=br.top+1,overlap:overlap,vw:Math.round(window.innerWidth),vh:Math.round(window.innerHeight),items:l.querySelectorAll('.cetak-item-row').length};})()";
 
@@ -195,13 +197,14 @@ async function main() {
     await send('Page.navigate', { url: 'http://127.0.0.1:' + HTTP_PORT + '/index.html' });
     ok = await waitReady(false, 4);
     rec('BOOT EDITOR: tanpa class viewer-mode + 4 rows (desktop)', !!(ok && !ok.timeout), JSON.stringify(ok));
-    nav = await ev(NAV_RECT);
-    rec('EDITOR DESKTOP: nav jadi sidebar icon-only (left=0, w≈80, h=vh, pos=fixed)',
-      !nav.error && nav.pos === 'fixed' && nav.left === 0 && Math.abs(nav.w - 80) <= 1 && Math.abs(nav.h - 768) <= 2,
+    nav = await ev(SIDEBAR_RECT);
+    rec('EDITOR DESKTOP: #rdi-sidebar kiri penuh (left=0, w≈260, h=vh, pos=fixed, tabnav hidden)',
+      !nav.error && nav.pos === 'fixed' && nav.left === 0 && Math.abs(nav.w - 260) <= 2 && Math.abs(nav.h - 768) <= 2 && nav.tabDisp === 'none',
       JSON.stringify(nav));
     pad = await ev(BODY_PAD);
-    rec('EDITOR DESKTOP: body padding-left 80px (ruang sidebar)',
-      !pad.error && pad.pad === '80px', JSON.stringify(pad));
+    rec('EDITOR DESKTOP: topbar & main-content margin-left 260px (ruang sidebar)',
+      !pad.error && pad.pad === '0px' && pad.tbMargin === '260px' && pad.mcMargin === '260px',
+      JSON.stringify(pad));
     await ev(CETAK_RECT); await sleep(200);
     c = await ev(CETAK_DETAIL);
     rec('EDITOR DESKTOP: cetak tinggi vh-56 + bar tak menimpa list', assertCetak(c, 'editor'), JSON.stringify(c));

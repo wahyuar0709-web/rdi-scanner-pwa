@@ -3,10 +3,12 @@ const { spawn, spawnSync } = require('child_process');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const ROOT = 'c:/projec/rdi-scanner-pwa';
+const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
+const ROOT = process.env.RDI_TEST_ROOT || path.join(__dirname, '..', '..');
 const PORT = 8781;
-const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const PROFILE = 'C:\\Users\\lenov\\AppData\\Local\\Temp\\opencode\\cdp-r2d-' + Date.now();
+const CHROME = resolveChrome();
+const PROFILE = path.join(os.tmpdir(), 'cdp-r2d-' + Date.now());
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.png': 'image/png', '.css': 'text/css' };
 let mockMode = 'ok';
 const server = http.createServer((req, res) => {
@@ -168,17 +170,19 @@ async function main() {
   await new Promise(r => server.listen(PORT, r));
   // Best-effort: free debug port if a previous run leaked
   try {
-    const { execSync } = require('child_process');
-    execSync('powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 9337 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"', { timeout: 5000, stdio: 'ignore' });
+    if (process.platform === 'win32') {
+      const { execSync } = require('child_process');
+      execSync('powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 9337 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"', { timeout: 5000, stdio: 'ignore' });
+    }
   } catch (e) {}
-  const chrome = spawn(CHROME, [
+  const chrome = spawn(CHROME, chromeArgs([
     '--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
     '--disable-extensions', '--disable-background-networking',
     '--user-data-dir=' + PROFILE,
     '--remote-debugging-port=9337',
     '--window-size=390,844',
     'http://127.0.0.1:' + PORT + '/index.html'
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ]), { stdio: ['ignore', 'pipe', 'pipe'] });
   /* Pembersih profil WAJIB dipasang di sini, bukan hanya di jalur normal.
    * Tanpa process.on('exit'), setiap SUITE_ERROR/timeout meninggalkan profil
    * 55-64 MB. Bukti: 231 folder cdp-r2d-* = 5,31 GB menumpuk di Temp. */

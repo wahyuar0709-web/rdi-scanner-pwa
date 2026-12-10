@@ -5328,7 +5328,8 @@ function simpanKeyAI(body) {
     PropertiesService.getScriptProperties().setProperty('GEMINI_API_KEY', key);
     return { status: 'ok', message: 'Gemini API key tersimpan.' };
   } catch (err) {
-    return { status: 'error', message: 'simpanKeyAI: ' + (err && err.message ? err.message : err) };
+    console.error('simpanKeyAI error: ' + (err && err.stack ? err.stack : err));
+    return genericError_('simpanKeyAI');
   }
 }
 

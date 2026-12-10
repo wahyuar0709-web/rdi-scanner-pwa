@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.png': 'image/png' };
@@ -84,10 +85,10 @@ function rec(name, ok, ev) {
 async function main() {
   await new Promise(r => server.listen(HTTP_PORT, r));
   const ud = path.join(os.tmpdir(), 'rdi-outbox-' + Date.now());
-  const chrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+  const chrome = spawn(resolveChrome(), chromeArgs([
     '--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1440,900', 'about:blank'
-  ], { stdio: 'ignore' });
+  ]), { stdio: 'ignore' });
   let ws = null;
   try {
     let target = null;

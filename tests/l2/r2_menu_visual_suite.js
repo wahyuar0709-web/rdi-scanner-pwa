@@ -7,11 +7,13 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png' };
 const HTTP_PORT = 9375, CDP_PORT = 9376;
-const SHOT_DIR = path.join('C:\\Users\\lenov\\AppData\\Local\\Temp\\opencode', 'menu-shots');
+const SHOT_DIR = path.join(os.tmpdir(), 'rdi-menu-shots');
 
 const ROWS = [];
 for (let i = 1; i <= 4; i++) {
@@ -81,12 +83,12 @@ async function main() {
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   await new Promise(r => server.listen(HTTP_PORT, r));
   const ud = path.join(require('os').tmpdir(), 'rdi-menushot-' + Date.now());
-  const chrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+  const chrome = spawn(resolveChrome(), chromeArgs([
     '--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1366,768',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
     'about:blank'
-  ], { stdio: 'ignore' });
+  ]), { stdio: 'ignore' });
 
   const pageErrors = [];
   const consoleErrors = [];

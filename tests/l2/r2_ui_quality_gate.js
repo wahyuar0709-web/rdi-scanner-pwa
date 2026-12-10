@@ -14,6 +14,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { spawn, spawnSync } = require('child_process');
 const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.png': 'image/png' };
@@ -58,9 +59,9 @@ function owed(id, title, evidence, fix) { debt.push({ id, title, evidence, fix }
 (async () => {
   await new Promise(r => server.listen(HTTP_PORT, r));
   const ud = path.join(os.tmpdir(), 'rdi-uigate-' + Date.now());
-  const chrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+  const chrome = spawn(resolveChrome(), chromeArgs([
     '--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud,
-    '--no-first-run', '--no-default-browser-check', '--disable-gpu', 'about:blank'], { stdio: 'ignore' });
+    '--no-first-run', '--no-default-browser-check', '--disable-gpu', 'about:blank']), { stdio: 'ignore' });
   const done = () => { try { if (process.platform === 'win32' && chrome.pid) spawnSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' }); else chrome.kill(); } catch (e) {}
   try { fs.rmSync(ud, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch (e) {} try { server.close(); } catch (e) {} };
   process.on('exit', done);

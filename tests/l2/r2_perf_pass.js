@@ -26,7 +26,9 @@
  */
 const http = require('http'); const fs = require('fs'); const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const ROOT = 'C:\\projec\\rdi-scanner-pwa';
+const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
+const ROOT = process.env.RDI_TEST_ROOT || path.join(__dirname, '..', '..');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.png': 'image/png', '.css': 'text/css' };
 const HTTP_PORT = 9631, CDP_PORT = 9632;
 
@@ -82,8 +84,8 @@ const t = (n, ok, ev) => { if (ok === true) { pass++; console.log('PASS | ' + n 
 
 async function main() {
   await new Promise(r => server.listen(HTTP_PORT, r));
-  const ud = path.join(process.env.TEMP, 'rdi-perf-' + Date.now());
-  const chrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', ['--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' });
+  const ud = path.join(process.env.TEMP || os.tmpdir(), 'rdi-perf-' + Date.now());
+  const chrome = spawn(resolveChrome(), chromeArgs(['--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', 'about:blank']), { stdio: 'ignore' });
   let ws = null;
   try {
     let target = null;
@@ -223,7 +225,7 @@ async function main() {
     console.log('---- perf_pass: ' + pass + ' PASS / ' + fail + ' FAIL ----');
   } finally {
     try { ws && ws.close(); } catch (e) {}
-    try { if (chrome.pid) spawnSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) {}
+    try { if (process.platform === 'win32' && chrome.pid) spawnSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' }); else chrome.kill(); } catch (e) {}
     try { fs.rmSync(ud, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch (e) {}
     try { server.closeAllConnections && server.closeAllConnections(); } catch (e) {}
     try { server.close(); } catch (e) {}

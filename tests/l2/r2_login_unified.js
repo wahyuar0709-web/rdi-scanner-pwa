@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.png': 'image/png' };
@@ -98,10 +99,10 @@ async function main() {
     const r = await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version');
     if (r.ok) { console.log('FAIL | CDP port ' + CDP_PORT + ' masih dilayani proses lain'); process.exit(2); }
   } catch (e) { /* port bebas, lanjutkan */ }
-  const chrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+  const chrome = spawn(resolveChrome(), chromeArgs([
     '--headless=new', '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + ud,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1280,900', 'about:blank',
-  ], { stdio: 'ignore' });
+  ]), { stdio: 'ignore' });
   /* Di Windows chrome.kill() hanya menyentuh proses induk; anak-anak Chrome
    * (zygote/renderer/gpu) tetap hidup dan memegang port remote-debugging.
    * taskkill /T /F menutup seluruh pohon. */

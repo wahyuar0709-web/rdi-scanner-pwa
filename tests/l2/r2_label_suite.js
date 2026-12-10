@@ -4,11 +4,14 @@ const { spawn, spawnSync } = require('child_process');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const ROOT = 'c:/projec/rdi-scanner-pwa';
+const os = require('os');
+const { resolveChrome, chromeArgs } = require('../tools/chrome_resolve');
+const ROOT = process.env.RDI_TEST_ROOT || path.join(__dirname, '..', '..');
 const PORT = 8782;
 const CDP_PORT = 9338;
-const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const PROFILE = 'C:\\Users\\lenov\\AppData\\Local\\Temp\\opencode\\cdp-label-' + Date.now();
+const CHROME = resolveChrome();
+const PROFILE = path.join(os.tmpdir(), 'cdp-label-' + Date.now());
+const LABEL_RES_FILE = path.join(os.tmpdir(), 'r2_label_results.json');
 const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json', '.png': 'image/png', '.css': 'text/css' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
@@ -272,19 +275,22 @@ async function main() {
   try {
     const { execSync } = require('child_process');
     // FIX 2026-09-27 (TEST-AUD-18): versi lama menjalankan "Get-Process chrome | Stop-Process"
+  try {
     // yang bisa MENUTUP browser milik user. Sekarang hanya proses yang listen di CDP_PORT suite ini.
-    execSync('powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort ' + CDP_PORT + ' -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"', { timeout: 5000, stdio: 'ignore' });
+    if (process.platform === 'win32') {
+      execSync('powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort ' + CDP_PORT + ' -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"', { timeout: 5000, stdio: 'ignore' });
+    }
   } catch (e) {}
-  try { fs.unlinkSync('C:\\Users\\lenov\\AppData\\Local\\Temp\\opencode\\r2_label_results.json'); } catch (e) {}
+  try { fs.unlinkSync(LABEL_RES_FILE); } catch (e) {}
 
-  const args = [
+  const args = chromeArgs([
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--disable-print-preview', '--kiosk-printing',
     '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + PROFILE,
     '--window-size=1366,900', '--disable-dev-shm-usage', '--disable-extensions',
     '--disable-background-networking', '--allow-running-insecure-content',
     'http://127.0.0.1:' + PORT + '/index.html'
-  ];
+  ]);
   const chrome = spawn(CHROME, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let chromeExit = null, chromeErr = '';
   chrome.on('error', e => { chromeErr += e.message; });
@@ -571,7 +577,7 @@ function writeResults() {
   const fail = results.filter(r => r.status === 'FAIL').length;
   const other = results.length - pass - fail;
   const summary = { pass, fail, other, results, at: new Date().toISOString() };
-  fs.writeFileSync('C:\\Users\\lenov\\AppData\\Local\\Temp\\opencode\\r2_label_results.json', JSON.stringify(summary, null, 2));
+  fs.writeFileSync(LABEL_RES_FILE, JSON.stringify(summary, null, 2));
   console.log('=== LABEL SUITE: ' + pass + ' PASS / ' + fail + ' FAIL / ' + other + ' OTHER ===');
   // FIX 2026-09-27 (TEST-AUD-04): suite ini TIDAK pernah set exit code untuk status FAIL
   // (hanya FATAL catch yang exit 1). Gate "hijau" padahal ada FAIL. Sekarang exitCode = fail ? 1 : 0.
